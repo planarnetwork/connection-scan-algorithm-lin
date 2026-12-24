@@ -1,0 +1,126 @@
+// Writes what the port plans over a feed, in the form dump.mjs writes what the original plans.
+//
+//   lin build dump.lin -o dump && ./dump <gtfs.zip> > port.txt
+
+import { length } from "std/array"
+import { Date } from "std/datetime"
+import { args, print, exit } from "std/io"
+import { for, map, range, reduce } from "std/iter"
+import { join } from "std/string"
+import { getDateNumber } from "../../lin_modules/gtfs-lin/src/date-util"
+import { Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { connectionScanAlgorithm } from "../../src/csa/connection-scan-algorithm"
+import { scanResultsFactory } from "../../src/csa/scan-results-factory"
+import { GtfsData, loadGtfs } from "../../src/gtfs/gtfs-loader"
+import { nameOf, size } from "../../src/gtfs/stop-table"
+import { Journey, TimetableLeg } from "../../src/journey/journey"
+import { journeyFactory } from "../../src/journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery, plan } from "../../src/query/depart-after-query"
+import { multipleCriteriaFilter } from "../../src/query/multiple-criteria-filter"
+import { queries } from "../queries"
+
+val dates: Date[] = [
+  {
+    "year": 2027,
+    "month": 1,
+    "day": 12
+  },
+  {
+    "year": 2027,
+    "month": 1,
+    "day": 16
+  },
+  {
+    "year": 2027,
+    "month": 1,
+    "day": 17
+  }
+]
+val times: Time[] = [18000, 36000, 63000, 82800]
+val allStationsFrom = ["NRW", "EDB", "PNZ", "BHM"]
+
+val hash = (values: Int32[]): Int64 =>
+  values.reduce(0i64, (h: Int64, value: Int32) => (h * 31 + value + 2) % 1000000007)
+
+val time = (value: Time): String => if value >= 2147483647 then "-" else "${value}"
+
+val write = (journeys: Journey[]): Null =>
+  journeys.for(j =>
+    print(
+      "J ${j["origin"]} ${j["destination"]} ${j["departureTime"]} ${j["arrivalTime"]}"
+    )
+
+    j["legs"].for(leg =>
+      match leg
+        is TimetableLeg =>
+          val stopTimes = leg["stopTimes"]
+          val trip = leg["trip"]
+          val stops = stopTimes.map(s =>
+            "${s["stop"]}:${s["arrivalTime"]}:${s["departureTime"]}:${if s["pickUp"] then 1 else 0}${if s["dropOff"] then 1 else 0}"
+          )
+          print(
+            "R ${leg["origin"]} ${leg["destination"]} ${trip["tripId"]} ${stops.join(" ")}"
+          )
+        else =>
+          print(
+            "T ${leg["origin"]} ${leg["destination"]} ${leg["duration"]} ${time(leg["startTime"])} ${time(leg["endTime"])}"
+          )
+    )
+  )
+
+val run = (unfiltered: DepartAfterQuery, filtered: DepartAfterQuery, origins: String[], destinations: String[], date: Date, at: Time, name: String): Null =>
+  print("Q ${getDateNumber(date)} ${at} ${origins.join(",")} ${name}")
+  write(unfiltered.plan(origins, destinations, date, at))
+  print("F")
+  write(filtered.plan(origins, destinations, date, at))
+
+val dump = (gtfs: GtfsData): Null =>
+  val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+  val unfiltered = departAfterQuery(csa, journeyFactory(gtfs))
+  val filtered = departAfterQuery(csa, journeyFactory(gtfs), [multipleCriteriaFilter()])
+  val connections = gtfs["connections"]
+  val transfers = gtfs["transfers"]
+  val stops = gtfs["stopTable"]
+  val codes = range(0, stops.size()).map(s => stops.nameOf(s))
+
+  print(
+    "stations ${stops.size()} trips ${length(gtfs["trips"])} connections ${connections["length"]}"
+  )
+  print("codes ${codes.join(",")}")
+  print("departureStation ${hash(connections["departureStation"])}")
+  print("arrivalStation ${hash(connections["arrivalStation"])}")
+  print("departureTime ${hash(connections["departureTime"])}")
+  print("arrivalTime ${hash(connections["arrivalTime"])}")
+  print("trip ${hash(connections["trip"])}")
+  print("board ${hash(connections["board"])}")
+  print("alight ${hash(connections["alight"])}")
+  print("offsets ${hash(transfers["offsets"])}")
+  print("destination ${hash(transfers["destination"])}")
+  print("duration ${hash(transfers["duration"])}")
+  print("interchange ${hash(gtfs["interchange"])}")
+
+  dates.for(date =>
+    times.for(at =>
+      queries.for(([origins, destinations]) =>
+        run(
+          unfiltered,
+          filtered,
+          origins,
+          destinations,
+          date,
+          at,
+          destinations.join(",")
+        )
+      )
+
+      allStationsFrom.for(origin => run(unfiltered, filtered, [origin], codes, date, at, "*"))
+    )
+  )
+
+val gtfs = loadGtfs(args()[0])
+
+match gtfs
+  is Error =>
+    print(gtfs["message"])
+    exit(1)
+  else => dump(gtfs)

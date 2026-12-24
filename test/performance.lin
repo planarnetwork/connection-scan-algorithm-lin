@@ -1,0 +1,83 @@
+// Times the load and a set of queries over a feed.
+//
+//   lin build test/performance.lin -o performance && ./performance gtfs.zip [yyyymmdd]
+
+import { length } from "std/array"
+import { Date } from "std/datetime"
+import { readFile } from "std/fs"
+import { args, print } from "std/io"
+import { filter, find, for, range } from "std/iter"
+import { parseInt64 } from "std/number"
+import { join, split, startsWith } from "std/string"
+import { elapsed, startTimer } from "std/time"
+import { connectionScanAlgorithm } from "../src/csa/connection-scan-algorithm"
+import { scanResultsFactory } from "../src/csa/scan-results-factory"
+import { GtfsData, toGtfsData } from "../src/gtfs/gtfs-loader"
+import { loadGTFS } from "../lin_modules/gtfs-lin/src/gtfs-loader"
+import { journeyFactory } from "../src/journey/journey-factory"
+import { departAfterQuery, plan } from "../src/query/depart-after-query"
+import { queries } from "./queries"
+
+val millis = (timer: Int64): Int64 => elapsed(timer)
+
+// The most memory the process has had resident, where the system says.
+val peakMemory = (): String =>
+  val status = readFile("/proc/self/status")
+
+  return match status
+    is Error => "unknown"
+    else => status.split("\n").find(line => line.startsWith("VmHWM")) ?? "unknown"
+
+val dateOf = (value: Int64): Date => {
+  "year": value / 10000,
+  "month": value / 100 % 100,
+  "day": value % 100
+}
+
+val run = (gtfs: GtfsData, date: Date): Null =>
+  val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+  val query = departAfterQuery(csa, journeyFactory(gtfs))
+  val planning = startTimer()
+  var numResults = 0
+
+  range(0, 3).for(_ =>
+    queries.for(([origins, destinations]) =>
+      val key = "${origins.join(",")}:${destinations.join(",")}"
+      val timer = startTimer()
+      val results = query.plan(origins, destinations, date, 36000)
+
+      print("${key}: ${millis(timer)}ms")
+
+      if length(results) == 0 then print("No results between ${key}")
+
+      numResults = numResults + length(results)
+    )
+  )
+
+  print("planning: ${millis(planning)}ms")
+  print("Num journeys: ${numResults}")
+  print("Memory usage: ${peakMemory()}")
+
+val arguments = args()
+val feed = if length(arguments) > 0 then arguments[0] else "gtfs.zip"
+val given = if length(arguments) > 1 then parseInt64(arguments[1]) else 20270112i64
+val day = match given
+  is Int64 => given
+  else => 20270112i64
+
+val loading = startTimer()
+val read = loadGTFS(feed)
+
+print("initial load: ${millis(loading)}ms")
+
+match read
+  is Error => print(read["message"])
+  else =>
+    val preparing = startTimer()
+    val gtfs = toGtfsData(read)
+
+    print("pre-processing: ${millis(preparing)}ms")
+
+    match gtfs
+      is Error => print(gtfs["message"])
+      else => run(gtfs, dateOf(day))

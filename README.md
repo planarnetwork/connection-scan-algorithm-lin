@@ -1,0 +1,153 @@
+Connection Scan Algorithm
+=========================
+
+Implementation of the [Connection Scan Algorithm](https://arxiv.org/pdf/1703.05997) in
+[Lin](https://github.com/Lin-Language/Lin), a port of
+[connection-scan-algorithm](https://github.com/planarnetwork/connection-scan-algorithm) 3.1.0.
+
+Additional features not in the paper implementation:
+ - Various [fixes](https://ljn.io/posts/CSA-workarounds) in order to improve the quality of results.
+ - Calendars are checked to ensure services are running on the specified day
+ - The origin and destination may be a set of stations
+ - Interchange time at each station is applied
+ - Pickup / set down marker of stop times are obeyed
+ - Multi-criteria journey filtering
+ - Footpaths from `transfers.txt` can be used
+ - Journeys are planned between stations, and the platforms are retained for display
+ - A vehicle that carries on as another service is planned as one trip rather than a change
+
+## Status
+
+There is no release yet. The specs and programs that load a feed do not link with the current Lin
+compiler: `src/gtfs/connections.lin` exports a `push` and imports `std/array`'s `push`, and the
+compiler does not emit an export whose name is also imported. `lin check` passes. The results and
+timings below were measured with that one import renamed (`push as append`), which is not committed.
+
+## Usage
+
+It will work with any well formed GTFS data set.
+
+Reading the feed is [gtfs-lin](https://github.com/planarnetwork/gtfs-lin)'s job, and it is the only
+dependency. Name this package in the `dependencies` of your `lin-package.json` and run
+`scripts/packages.sh install`.
+
+### Depart After Query
+
+Find the first results that depart after a specific time
+
+```lin
+import { print } from "std/io"
+import { connectionScanAlgorithm } from "./lin_modules/connection-scan-algorithm-lin/src/csa/connection-scan-algorithm"
+import { scanResultsFactory } from "./lin_modules/connection-scan-algorithm-lin/src/csa/scan-results-factory"
+import { loadGtfs } from "./lin_modules/connection-scan-algorithm-lin/src/gtfs/gtfs-loader"
+import { journeyFactory } from "./lin_modules/connection-scan-algorithm-lin/src/journey/journey-factory"
+import { departAfterQuery, plan } from "./lin_modules/connection-scan-algorithm-lin/src/query/depart-after-query"
+import { multipleCriteriaFilter } from "./lin_modules/connection-scan-algorithm-lin/src/query/multiple-criteria-filter"
+
+val gtfs = loadGtfs("gtfs.zip")
+// or toGtfsData(feed) if you already have a feed from gtfs-lin
+
+match gtfs
+  is Error => print(gtfs["message"])
+  else =>
+    val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+    val query = departAfterQuery(csa, journeyFactory(gtfs), [multipleCriteriaFilter()])
+    val results = query.plan(["TBW"], ["NRW"], { "year": 2027, "month": 1, "day": 12 }, 9 * 3600)
+```
+
+`src/index.lin` exports the same names from one place, apart from `loadGtfs` and
+`scanResultsFactory`, which are overloaded and cannot be re-exported.
+
+### How a scan reads the timetable
+
+The algorithm is the paper's: connections sorted by arrival, read in order, each one taken if it can
+be reached and gets somewhere sooner. What makes it quick is what it reads.
+
+`toGtfsData` numbers the stations, and holds the connections as parallel arrays of those numbers and
+times rather than as a record each. `ScanResults` keeps a label for each station and number of legs:
+the soonest the station is reached in at most that many legs, and the connection achieving it. They
+are held in arrays indexed by station and legs, and a connection or footpath is its index, so every
+question the scan asks is a few array reads. A scan starts at the first connection arriving after the
+departure time and stops once every destination has been reached before the connection it is on
+arrives, and whether each trip runs is worked out once per date rather than asked of every connection.
+
+A label per number of legs is what finds the journey with the fewest changes. An arrival a few minutes
+later in fewer legs can still make the same onward train, so a station keeps it alongside the sooner
+arrival, and a train is boarded from the fewest legs that are in time for it. The journey factory
+returns each destination's earliest arrival, in the fewest legs that arrive then. The labels go up to
+`maxLegs`, 8 unless `scanResultsFactory` is given another. The last holds that many legs or more and
+keeps how many, so a longer journey is still found in the fewest legs that arrive as soon, but past
+`maxLegs` a later arrival in fewer legs is not kept.
+
+### Stations and platforms
+
+A connection runs between stations, because that is where interchange time and footpaths are
+defined and the only place a change of train is possible. A stop that gives a `parent_station` is
+read as belonging to it, and a station is named by its `stop_code` where it has one, so that is what
+queries are made with and journeys are returned in. `gtfs["stations"]` maps every feed stop id to the
+station it belongs to, and `gtfs["stopTable"]` numbers the stations.
+
+The stop times of a leg are the feed's own, so a leg between two stations still says which platform
+it uses at each end. A call the vehicle only passes through is not somewhere a journey can start or
+end, and is left out of the leg.
+
+Footpaths and interchange times come from `transfers.txt`: a row from a stop back to itself is the
+interchange time at that station, and a row between two stations is a footpath. A station with no
+interchange time is one a change takes no time at.
+
+A footpath is charged the interchange time at both ends: at the station it starts from, and again at
+the station it reaches before a train can be boarded there.
+
+### Joins and splits
+
+A row of `transfer_type` 4 in `transfers.txt` says a vehicle carries on as another trip. The trip a
+passenger stays on across that coupling is planned as one trip alongside the two portions, which
+still run alone on the days the other does not. A portion that leaves after midnight is moved onto
+the day of the trip it continues, so a through journey on a sleeper is planned on the day it departs.
+
+When the through trip and a portion arrive at the same time, the one the passenger is already on is
+kept, so a journey never changes trains at a station where the train they are on carries on to the
+same place.
+
+## Differences from the original
+
+- A class is a record and functions that take it first: `csa.scan(...)`, `results.isReachable(c)`.
+- The date of a query is a `std/datetime` date.
+- `toGtfsData` and `loadGtfs` return an `Error` for a feed gtfs-lin cannot normalise, and
+  `scanResultsFactory` with `maxLegs` below one returns an `Error`.
+- `loadGtfs` takes a path, the bytes of a zip or a stream of them.
+- There is no CommonJS or ES module build, and nothing that is specific to Node.
+
+## Performance
+
+The GB rail feed of 17 December 2026 (192 MB unpacked, 2,840 stations, 245,641 trips, 2,340,423
+connections), the 24 queries of `test/performance.lin` run three times. Best of eleven runs on a
+Threadripper 9980X (64 cores) that other work was loading (load average 45 to 60), so the figures are
+provisional.
+
+| | Lin | TypeScript (Node 26.15.1) |
+|---|---|---|
+| Load the feed | 994 ms | 2,555 ms |
+| `toGtfsData` | 144 ms | 346 ms |
+| 72 queries | 141 ms | 220 ms |
+| Peak memory | 470 to 488 MB | 674 to 738 MB |
+
+The Lin program was linked with the system linker (`LIN_LINKER=system`), as a program linked with the
+toolchain Lin ships is given no command line arguments.
+
+## Contributing
+
+Issues and PRs are very welcome. To get the project set up run:
+
+```
+git clone git@github.com:planarnetwork/connection-scan-algorithm-lin
+scripts/packages.sh install
+lin test src
+```
+
+`lin build test/performance.lin -o performance && ./performance gtfs.zip` times the queries, and
+`test/compare/` compares every journey with the original's.
+
+## License
+
+This software is licensed under [GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.en.html).
