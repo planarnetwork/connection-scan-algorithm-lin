@@ -22,7 +22,7 @@ val apply = (journeys: Journey[], criteria: FilterCriteria[]): Journey[] =>
   val sorted = journeys.sort(byDeparture)
 
   return range(0, length(sorted))
-    .filter(i => keeps(sorted, i, criteria))
+    .filter(i => compare(sorted, i, criteria))
     .map(i => sorted[i])
 
 // Sort by departure time ascending and arrival time descending as a tie breaker
@@ -35,7 +35,7 @@ val byDeparture = (a: Journey, b: Journey): Int32 =>
     length(b["legs"]) - length(a["legs"])
 
 // Keeps the journey as long as there is no subsequent journey that is better in every regard.
-val keeps = (journeys: Journey[], index: Int32, criteria: FilterCriteria[]): Boolean =>
+val compare = (journeys: Journey[], index: Int32, criteria: FilterCriteria[]): Boolean =>
   val journey = journeys[index]
 
   return !range(index + 1, length(journeys)).some(j => criteria.every(better => better(journey, journeys[j])))
