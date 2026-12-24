@@ -1,0 +1,664 @@
+import { length } from "std/array"
+import { map, range } from "std/iter"
+import { expect, toBe, test, suite, run } from "std/test"
+import { newService } from "../../lin_modules/gtfs-lin/src/service"
+import { connectionScanAlgorithm, scan } from "./connection-scan-algorithm"
+import { NOT_REACHED } from "./scan-results"
+import { scanResultsFactory } from "./scan-results-factory"
+import { NO_CONNECTION } from "../journey/connection"
+import { getJourneys, journeyFactory } from "../journey/journey-factory"
+import { plan } from "../query/depart-after-query"
+import { indexOf } from "../gtfs/stop-table"
+import { TUESDAY, allDays, byOrigin, connection, emptyFeed, gtfsOf, labelOf, legsOf, pickUpOnly, planOver, queryWith, st, trip, walk } from "../../test/unit/util"
+
+run(suite("ConnectionScanAlgorithm", [
+  test("plan a basic journey", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1015),
+            st("C", 1045),
+            st("D", 1115)
+          ])
+        ]
+      },
+      ["A"],
+      ["D"],
+      900
+    )[0]
+
+    return [
+      expect(journey["origin"]).toBe("A"),
+      expect(journey["destination"]).toBe("D"),
+      expect(legsOf(journey)).toBe(["1:A-D"]),
+      expect(journey["departureTime"]).toBe(1000),
+      expect(journey["arrivalTime"]).toBe(1115)
+    ]
+  ),
+
+  test("returns no results when there is no connection", () => [
+    expect(length(planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1015)
+          ]),
+          trip("2", [
+            st("C", 1100),
+            st("D", 1115)
+          ])
+        ]
+      },
+      ["A"],
+      ["D"],
+      900
+    ))).toBe(0)
+  ]),
+
+  test("returns no results when there is a missed connection", () => [
+    expect(length(planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1015)
+          ]),
+          trip("2", [
+            st("B", 1000),
+            st("D", 1030)
+          ])
+        ]
+      },
+      ["A"],
+      ["D"],
+      900
+    ))).toBe(0)
+  ]),
+
+  test("returns no results for an origin or destination the feed does not have", () =>
+    val feed = { ...emptyFeed, "trips": [trip("1", [st("A", 1000), st("B", 1015)])] }
+
+    return [
+      expect(length(planOver(feed, ["Z"], ["B"], 900))).toBe(0),
+      expect(length(planOver(feed, ["A"], ["Y"], 900))).toBe(0)
+    ]
+  ),
+
+  test("does not board a trip that does not run on the date", () =>
+    val septemberOnly = newService(20260901, 20260907, allDays, {})
+
+    return [
+      expect(length(planOver(
+        {
+          ...emptyFeed,
+          "trips": [trip("1", [st("A", 1000), st("B", 1015)], septemberOnly)]
+        },
+        ["A"],
+        ["B"],
+        900
+      ))).toBe(0)
+    ]
+  ),
+
+  test("plan a journey that starts with a transfer", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [trip("1", [st("B", 1020), st("C", 1045), st("D", 1115)])],
+        "transfers": byOrigin([walk("A", "B", 10)])
+      },
+      ["A"],
+      ["D"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["walk:A-B", "1:B-D"]),
+      expect(journey["departureTime"]).toBe(1010),
+      expect(journey["arrivalTime"]).toBe(1115)
+    ]
+  ),
+
+  test("plan a journey that ends with a transfer", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [trip("1", [st("A", 1000), st("B", 1015), st("C", 1045)])],
+        "transfers": byOrigin([walk("C", "D", 10)])
+      },
+      ["A"],
+      ["D"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["1:A-C", "walk:C-D"]),
+      expect(journey["departureTime"]).toBe(1000),
+      expect(journey["arrivalTime"]).toBe(1055)
+    ]
+  ),
+
+  test("walks on from a station reached on foot again once a train reaches it sooner", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1100)
+          ]),
+          trip("2", [
+            st("C", 1200),
+            st("D", 1300)
+          ])
+        ],
+        "transfers": byOrigin([
+          walk("A", "B", 1000),
+          walk("B", "C", 60)
+        ])
+      },
+      ["A"],
+      ["D"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["1:A-B", "walk:B-C", "2:C-D"]),
+      expect(journey["arrivalTime"]).toBe(1300)
+    ]
+  ),
+
+  // Two trips run in parallel. Trip 1 arrives earliest at B and C and trip 2 earliest at D. Trip 2
+  // cannot be changed onto at C in the interchange time, but it can be boarded at A, so the whole
+  // journey is made on it.
+  test("checks for connections missed because of interchange time", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1010),
+            st("C", 1020),
+            st("D", 1040)
+          ]),
+          trip("2", [
+            st("A", 1005),
+            st("B", 1015),
+            st("C", 1025),
+            st("D", 1035)
+          ])
+        ],
+        "interchange": {
+          "A": 10,
+          "B": 10,
+          "C": 10,
+          "D": 10
+        }
+      },
+      ["A"],
+      ["D"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["2:A-D"]),
+      expect(journey["departureTime"]).toBe(1005),
+      expect(journey["arrivalTime"]).toBe(1035)
+    ]
+  ),
+
+  // Trips 1 and 2 run the same calls, both only picking up at A and B. Trip 3 reaches B before they
+  // leave it, but not in time to change. Being aboard trip 2 from A does not make its connection from
+  // B one the passenger can take, since trip 2 never carried them to B, only through it.
+  test("does not count a passenger aboard at a call the trip only picks up at", () =>
+    val calls = [
+      pickUpOnly("A", 1000),
+      pickUpOnly("B", 1060),
+      st("C", 2000)
+    ]
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", calls),
+          trip("2", calls),
+          trip("3", [
+            st("A", 1005),
+            st("B", 1050)
+          ])
+        ],
+        "interchange": { "B": 300 }
+      },
+      ["A"],
+      ["C"],
+      900
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["1:A-C"])]
+  ),
+
+  // Trip 1 carries the passenger to C and on to D. Trip 2 leaves C for D at the same time, and is
+  // scanned first, so it reaches D first. Trip 3 hops between two other stations in no time at the
+  // moment both arrive, between the two in the scan, and must not end it before trip 1 is preferred.
+  test("keeps scanning for a trip to stay aboard past a connection that takes no time", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("2", [
+            st("C", 1000),
+            st("D", 1060)
+          ]),
+          trip("3", [
+            st("E", 1060),
+            st("F", 1060)
+          ]),
+          trip("1", [
+            st("A", 900),
+            st("C", 1000),
+            st("D", 1060)
+          ])
+        ]
+      },
+      ["A"],
+      ["D"],
+      800
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["1:A-D"])]
+  ),
+
+  // Trip 2 reaches D before trip 3 does, but too late to change onto trip 3 there. The passenger
+  // boards trip 3 at B instead, and the journey has to say so rather than change at D.
+  test("boards a trip where the scan boarded it rather than where another trip arrived first", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1100)
+          ]),
+          trip("2", [
+            st("A", 1050),
+            st("D", 1125)
+          ]),
+          trip("3", [
+            st("B", 1110),
+            st("D", 1130),
+            st("E", 1150)
+          ])
+        ],
+        "interchange": { "D": 600 }
+      },
+      ["A"],
+      ["E"],
+      0
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["1:A-B", "3:B-E"]),
+      expect(journey["arrivalTime"]).toBe(1150)
+    ]
+  ),
+
+  // Trip 1 passes Q on its way to P, where trip 2 starts back through Q. Trip 2 could be boarded at
+  // either, but boarding it at P would ride from Q to P and straight back.
+  test("boards a trip at its latest call reached in as few legs rather than doubling back", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("X", 1000),
+            st("Q", 1010),
+            st("P", 1020)
+          ]),
+          trip("2", [
+            st("P", 1030),
+            st("Q", 1040),
+            st("R", 1100)
+          ])
+        ]
+      },
+      ["X"],
+      ["R"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["1:X-Q", "2:Q-R"]),
+      expect(journey["arrivalTime"]).toBe(1100)
+    ]
+  ),
+
+  // Trip 2 overtakes trip 1 and could be changed from at B, but that is a change trip 1 does not need.
+  test("does not board a trip later if reaching the later call takes more legs", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1100),
+            st("C", 1200)
+          ]),
+          trip("2", [
+            st("A", 1010),
+            st("B", 1050)
+          ])
+        ]
+      },
+      ["A"],
+      ["C"],
+      900
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["1:A-C"])]
+  ),
+
+  // S is reached at the same time in three legs, then in one on trip c, and W is walked to from S.
+  // Trip d can be boarded at F, reached in three legs, or at W, which is only in two once the walk
+  // from S is taken again after trip c.
+  test("walks on again from a station reached at the same time in fewer legs", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("a", [
+            st("O", 1000),
+            st("M", 1010)
+          ]),
+          trip("a2", [
+            st("M", 1020),
+            st("N", 1030)
+          ]),
+          trip("b", [
+            st("N", 1040),
+            st("S", 1100)
+          ]),
+          trip("e", [
+            st("N", 1040),
+            st("F", 1100)
+          ]),
+          trip("c", [
+            st("O", 1000),
+            st("S", 1100)
+          ]),
+          trip("d", [
+            st("F", 1150),
+            st("W", 1200),
+            st("T", 1300)
+          ])
+        ],
+        "transfers": byOrigin([walk("S", "W", 60)])
+      },
+      ["O"],
+      ["T"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["c:O-S", "walk:S-W", "d:W-T"]),
+      expect(journey["arrivalTime"]).toBe(1300)
+    ]
+  ),
+
+  // X is reached earliest in two legs, but trip A passes it later in one on the way to Y, where trip
+  // B is boarded back through X. The passenger changes at X rather than riding to Y and back.
+  test("changes where the previous trip passed the next rather than riding on and back", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("P", [
+            st("O", 1000),
+            st("Q", 1005)
+          ]),
+          trip("R", [
+            st("Q", 1006),
+            st("X", 1010)
+          ]),
+          trip("A", [
+            st("O", 1000),
+            st("X", 1020),
+            st("Y", 1030)
+          ]),
+          trip("B", [
+            st("Y", 1040),
+            st("X", 1050),
+            st("Z", 1100)
+          ])
+        ]
+      },
+      ["O"],
+      ["Z"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["A:O-X", "B:X-Z"]),
+      expect(journey["arrivalTime"]).toBe(1100)
+    ]
+  ),
+
+  test("starts each scan with nothing reached", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), st("B", 1100), st("C", 1200)])]
+    })
+    val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+
+    csa.scan({ "A": 900 }, ["C"], 20260908, 2)
+
+    val fromB = csa.scan({ "B": 900 }, ["C"], 20260908, 2)
+
+    return [
+      expect(labelOf(fromB, gtfs, "A", 8)).toBe(NO_CONNECTION),
+      expect(fromB["boardingTimes"][gtfs["stopTable"].indexOf("A") * fromB["levels"] + 8]).toBe(NOT_REACHED),
+      expect(labelOf(fromB, gtfs, "C", 1)).toBe(connection(gtfs, "1", "B", "C"))
+    ]
+  ),
+
+  // Y is reached soonest in three legs, changing onto trip 3 at H, but trip 2 reaches it four minutes
+  // later in two, still in time for trip 4. S is reached at the same time either way.
+  test("changes where a later arrival in fewer legs still makes the next trip", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("M", 1050)
+          ]),
+          trip("2", [
+            st("M", 1100),
+            st("H", 1141),
+            st("Y", 1241)
+          ]),
+          trip("3", [
+            st("H", 1146),
+            st("Y", 1237),
+            st("E", 1322)
+          ]),
+          trip("4", [
+            st("Y", 1252),
+            st("E", 1334),
+            st("S", 1410)
+          ])
+        ],
+        "interchange": {
+          "M": 5,
+          "H": 5,
+          "Y": 5,
+          "E": 5,
+          "S": 5
+        }
+      },
+      ["A"],
+      ["S"],
+      900
+    )[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["1:A-M", "2:M-Y", "4:Y-S"]),
+      expect(journey["arrivalTime"]).toBe(1410)
+    ]
+  ),
+
+  // S is reached soonest in two legs and a minute later in one, and both are in time to walk to W for
+  // trip d.
+  test("walks on from a station in each number of legs it is reached in", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("a", [
+            st("O", 900),
+            st("M", 950)
+          ]),
+          trip("b", [
+            st("M", 955),
+            st("S", 1000)
+          ]),
+          trip("c", [
+            st("O", 900),
+            st("S", 1010)
+          ]),
+          trip("d", [
+            st("W", 1030),
+            st("T", 1100)
+          ])
+        ],
+        "transfers": byOrigin([walk("S", "W", 10)])
+      },
+      ["O"],
+      ["T"],
+      800
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["c:O-S", "walk:S-W", "d:W-T"])]
+  ),
+
+  // Trip 2 reaches C first, scanned before trip 3 reaches it at the same time directly.
+  test("keeps scanning for a journey arriving as soon in fewer legs once a destination is reached", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [
+          trip("1", [
+            st("A", 1000),
+            st("B", 1010)
+          ]),
+          trip("2", [
+            st("B", 1020),
+            st("C", 1100)
+          ]),
+          trip("3", [
+            st("A", 1000),
+            st("C", 1100)
+          ])
+        ]
+      },
+      ["A"],
+      ["C"],
+      900
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["3:A-C"])]
+  ),
+
+  test("finds a journey of more legs than it labels", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1010)
+        ]),
+        trip("2", [
+          st("B", 1020),
+          st("C", 1030)
+        ]),
+        trip("3", [
+          st("C", 1040),
+          st("D", 1050)
+        ])
+      ]
+    })
+    val factory = scanResultsFactory(gtfs, 1)
+
+    return match factory
+      is Error => [expect(factory["message"]).toBe("")]
+      else =>
+        val journey = queryWith(gtfs, factory).plan(["A"], ["D"], TUESDAY, 900)[0]
+        [
+          expect(legsOf(journey)).toBe(["1:A-B", "2:B-C", "3:C-D"]),
+          expect(journey["arrivalTime"]).toBe(1050)
+        ]
+  ),
+
+  // Eight trips of a stop each reach S8, where trip "long" is boarded through P to Q. Boarding it again
+  // at P takes a leg more than staying aboard, however many legs the labels go up to.
+  test("stays aboard a trip rather than boarding it again with labels up to 1, 2 or 8 legs", () =>
+    val hops = range(0, 8).map(i => trip("hop${i}", [st("S${i}", 1000 + i * 20), st("S${i + 1}", 1010 + i * 20)]))
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [...hops, trip("long", [st("S8", 1200), st("P", 1210), st("Q", 1220)])]
+    })
+
+    return [1, 2, 8].map(maxLegs =>
+      val factory = scanResultsFactory(gtfs, maxLegs)
+
+      return match factory
+        is Error => expect(factory["message"]).toBe("")
+        else =>
+          val legs = legsOf(queryWith(gtfs, factory).plan(["S0"], ["Q"], TUESDAY, 900)[0])
+          expect([legs[length(legs) - 2], legs[length(legs) - 1]]).toBe(["hop7:S7-S8", "long:S8-Q"])
+    )
+  ),
+
+  test("does not walk back and forth between an origin and a station no time away", () =>
+    val journey = planOver(
+      {
+        ...emptyFeed,
+        "trips": [trip("1", [st("B", 1000), st("C", 1100)])],
+        "transfers": byOrigin([
+          walk("A", "B", 0),
+          walk("B", "A", 0)
+        ])
+      },
+      ["A"],
+      ["C"],
+      900
+    )[0]
+
+    return [expect(legsOf(journey)).toBe(["walk:A-B", "1:B-C"])]
+  ),
+
+  // B sets off at 1001 and A at 1009, with ten minutes to change at A. Walking from B reaches A at
+  // 1006, so walking on from A can start at 1016 rather than 1019, in time for the train from E.
+  test("walks on through an origin reached from another before its interchange time is up", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("E", 1020), st("F", 1100)])],
+      "transfers": byOrigin([
+        walk("B", "A", 5),
+        walk("A", "E", 3)
+      ]),
+      "interchange": { "A": 10 }
+    })
+    val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+    val index = csa.scan({ "A": 1009, "B": 1001 }, ["F"], 20260908, 2)
+    val journey = journeyFactory(gtfs).getJourneys(index, ["F"])[0]
+
+    return [expect(legsOf(journey)).toBe(["walk:B-A", "walk:A-E", "1:E-F"])]
+  )
+]))

@@ -1,0 +1,467 @@
+import { for } from "std/iter"
+import { length } from "std/array"
+import { expect, toBe, test, suite, run } from "std/test"
+import { getConnectionIndex, isBetter, isFinished, isReachable, isReachedByTransfer, isTransferBetter, setConnection, setTransfer } from "./scan-results"
+import { create, scanResultsFactory } from "./scan-results-factory"
+import { transferConnection } from "../journey/connection"
+import { byOrigin, connection, emptyFeed, gtfsOf, labelOf, pickUpOnly, resultsFor, st, take, transfer, trip, walk } from "../../test/unit/util"
+
+val gtfs = gtfsOf({
+  ...emptyFeed,
+  "trips": [
+    trip("LN1111", [
+      st("A", 1000),
+      st("B", 1015)
+    ]),
+    trip("LN1112", [
+      st("A", 1000),
+      st("B", 1010)
+    ]),
+    trip("LN1113", [
+      st("A", 1000),
+      st("B", 1030)
+    ]),
+    trip("LN1114", [
+      st("B", 1030),
+      st("C", 1100)
+    ])
+  ],
+  "transfers": byOrigin([
+    walk("A", "B", 10),
+    walk("A", "C", 1000),
+    walk("B", "C", 10)
+  ])
+})
+
+val results = suite("ScanResults", [
+  test("knows if a connection is reachable", () => [
+    expect(resultsFor(gtfs, { "A": 900 }).isReachable(connection(gtfs, "LN1111", "A", "B"))).toBe(true)
+  ]),
+
+  test("knows if a connection is not reachable", () => [
+    expect(resultsFor(gtfs, { "A": 1200 }).isReachable(connection(gtfs, "LN1111", "A", "B"))).toBe(false)
+  ]),
+
+  test("knows if a connection is not reachable because of interchange", () =>
+    val withInterchange = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("LN1111", [
+          st("A", 1000),
+          st("B", 1015)
+        ]),
+        trip("LN1112", [
+          st("B", 1030),
+          st("C", 1100)
+        ])
+      ],
+      "interchange": { "B": 100 }
+    })
+    val scanned = resultsFor(withInterchange, { "A": 900 })
+
+    scanned.take(connection(withInterchange, "LN1111", "A", "B"))
+
+    return [
+      expect(scanned.isReachable(connection(withInterchange, "LN1112", "B", "C"))).toBe(false)
+    ]
+  ),
+
+  test("changes in no time at a station with no interchange time", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.take(connection(gtfs, "LN1111", "A", "B"))
+
+    return [
+      expect(scanned.isReachable(connection(gtfs, "LN1114", "B", "C"))).toBe(true)
+    ]
+  ),
+
+  test("knows if a connection is better", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.take(connection(gtfs, "LN1111", "A", "B"))
+
+    return [
+      expect(scanned.isReachable(connection(gtfs, "LN1112", "A", "B"))).toBe(true),
+      expect(scanned.isBetter(connection(gtfs, "LN1112", "A", "B"))).toBe(true)
+    ]
+  ),
+
+  test("knows if a connection is not better", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.take(connection(gtfs, "LN1111", "A", "B"))
+
+    return [
+      expect(scanned.isReachable(connection(gtfs, "LN1113", "A", "B"))).toBe(true),
+      expect(scanned.isBetter(connection(gtfs, "LN1113", "A", "B"))).toBe(false)
+    ]
+  ),
+
+  test("does not keep a station reached no sooner in more legs", () =>
+    val longer = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1010)
+        ]),
+        trip("2", [
+          st("A", 1000),
+          st("X", 1002)
+        ]),
+        trip("3", [
+          st("X", 1003),
+          st("B", 1010)
+        ]),
+        trip("4", [
+          st("X", 1003),
+          st("B", 1020)
+        ])
+      ]
+    })
+    val scanned = resultsFor(longer, { "A": 900 })
+
+    scanned.take(connection(longer, "1", "A", "B"))
+    scanned.take(connection(longer, "2", "A", "X"))
+
+    val third = connection(longer, "3", "X", "B")
+    val fourth = connection(longer, "4", "X", "B")
+
+    return [
+      expect(scanned.isReachable(third)).toBe(true),
+      expect(scanned.isBetter(third)).toBe(false),
+      expect(scanned.isReachable(fourth)).toBe(true),
+      expect(scanned.isBetter(fourth)).toBe(false)
+    ]
+  ),
+
+  test("keeps a station reached later in fewer legs alongside the sooner arrival", () =>
+    val direct = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("X", 1005)
+        ]),
+        trip("2", [
+          st("X", 1006),
+          st("B", 1010)
+        ]),
+        trip("3", [
+          st("A", 1000),
+          st("B", 1030)
+        ])
+      ]
+    })
+    val scanned = resultsFor(direct, { "A": 900 })
+
+    scanned.take(connection(direct, "1", "A", "X"))
+    scanned.take(connection(direct, "2", "X", "B"))
+
+    val slower = connection(direct, "3", "A", "B")
+
+    return [
+      expect(scanned.isReachable(slower)).toBe(true),
+      expect(scanned.isBetter(slower)).toBe(true),
+      expect(scanned.setConnection(slower)).toBe(1),
+      expect(labelOf(scanned.getConnectionIndex(), direct, "B", 1)).toBe(slower),
+      expect(labelOf(scanned.getConnectionIndex(), direct, "B", 2)).toBe(connection(direct, "2", "X", "B"))
+    ]
+  ),
+
+  test("prefers staying aboard to changing onto a trip arriving at the same time", () =>
+    val coupled = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("front", [
+          st("A", 1000),
+          st("B", 1015)
+        ]),
+        trip("rear", [
+          st("B", 1030),
+          st("C", 1100)
+        ]),
+        trip("through", [
+          st("A", 1000),
+          st("B", 1015),
+          st("C", 1100)
+        ])
+      ],
+      "interchange": { "B": 5 }
+    })
+    val scanned = resultsFor(coupled, { "A": 900 })
+
+    [
+      connection(coupled, "front", "A", "B"),
+      connection(coupled, "through", "A", "B"),
+      connection(coupled, "rear", "B", "C")
+    ].for(c =>
+      if scanned.isReachable(c) && scanned.isBetter(c) then
+        scanned.setConnection(c)
+    )
+
+    val throughToC = connection(coupled, "through", "B", "C")
+
+    return [
+      expect(scanned.isReachable(throughToC)).toBe(true),
+      expect(scanned.isBetter(throughToC)).toBe(true)
+    ]
+  ),
+
+  test("does not replace a trip with another arriving at the same time that it would have to change onto", () =>
+    val parallel = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1015)
+        ]),
+        trip("2", [
+          st("B", 1030),
+          st("C", 1100)
+        ]),
+        trip("3", [
+          st("B", 1030),
+          st("C", 1100)
+        ])
+      ],
+      "interchange": { "B": 5 }
+    })
+    val scanned = resultsFor(parallel, { "A": 900 })
+
+    scanned.take(connection(parallel, "1", "A", "B"))
+    scanned.take(connection(parallel, "2", "B", "C"))
+
+    val alsoToC = connection(parallel, "3", "B", "C")
+
+    return [
+      expect(scanned.isReachable(alsoToC)).toBe(true),
+      expect(scanned.isBetter(alsoToC)).toBe(false)
+    ]
+  ),
+
+  test("replaces a trip with another arriving at the same time in fewer legs", () =>
+    val shorter = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1010)
+        ]),
+        trip("2", [
+          st("B", 1020),
+          st("C", 1100)
+        ]),
+        trip("3", [
+          st("A", 1000),
+          st("C", 1100)
+        ])
+      ]
+    })
+    val scanned = resultsFor(shorter, { "A": 900 })
+
+    scanned.take(connection(shorter, "1", "A", "B"))
+
+    val change = connection(shorter, "2", "B", "C")
+    val direct = connection(shorter, "3", "A", "C")
+
+    return [
+      expect(scanned.isReachable(change)).toBe(true),
+      expect(scanned.setConnection(change)).toBe(2),
+      expect(scanned.isReachable(direct)).toBe(true),
+      expect(scanned.isBetter(direct)).toBe(true),
+      expect(scanned.setConnection(direct)).toBe(1)
+    ]
+  ),
+
+  test("knows a transfer arriving at the same time in fewer legs is better", () =>
+    val walks = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1010)
+        ]),
+        trip("2", [
+          st("B", 1020),
+          st("C", 1100)
+        ])
+      ],
+      "transfers": byOrigin([walk("A", "C", 100)])
+    })
+    val scanned = resultsFor(walks, { "A": 1000 })
+
+    scanned.take(connection(walks, "1", "A", "B"))
+    scanned.take(connection(walks, "2", "B", "C"))
+
+    return [expect(scanned.isTransferBetter(transfer(walks, "A", "C"), 0)).toBe(true)]
+  ),
+
+  test("does not count a passenger aboard at a call the trip only picks up at", () =>
+    val pickUps = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [pickUpOnly("A", 1000), pickUpOnly("B", 1060), st("C", 2000)])]
+    })
+    val scanned = resultsFor(pickUps, { "A": 900 })
+
+    return [
+      expect(scanned.isReachable(connection(pickUps, "1", "A", "C"))).toBe(true),
+      expect(scanned.isReachable(connection(pickUps, "1", "B", "C"))).toBe(false)
+    ]
+  ),
+
+  test("knows if a transfer is better", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.take(connection(gtfs, "LN1111", "A", "B"))
+
+    return [expect(scanned.isTransferBetter(transfer(gtfs, "A", "B"), 0)).toBe(true)]
+  ),
+
+  test("knows if a transfer is not better", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.setTransfer(transfer(gtfs, "A", "C"), 0)
+
+    val direct = scanned.isTransferBetter(transfer(gtfs, "A", "C"), 0)
+
+    scanned.setTransfer(transfer(gtfs, "A", "B"), 0)
+
+    val onwards = scanned.isTransferBetter(transfer(gtfs, "B", "C"), 1)
+
+    scanned.setTransfer(transfer(gtfs, "B", "C"), 1)
+
+    return [
+      expect(direct).toBe(false),
+      expect(onwards).toBe(true),
+      expect(scanned.isTransferBetter(transfer(gtfs, "B", "C"), 1)).toBe(false)
+    ]
+  ),
+
+  test("walks a transfer from each number of legs a station is reached in", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.setTransfer(transfer(gtfs, "A", "B"), 0)
+    scanned.setTransfer(transfer(gtfs, "B", "C"), 1)
+
+    val better = scanned.isTransferBetter(transfer(gtfs, "A", "C"), 0)
+
+    scanned.setTransfer(transfer(gtfs, "A", "C"), 0)
+
+    return [
+      expect(better).toBe(true),
+      expect(labelOf(scanned.getConnectionIndex(), gtfs, "C", 1)).toBe(transferConnection(transfer(gtfs, "A", "C"))),
+      expect(labelOf(scanned.getConnectionIndex(), gtfs, "C", 2)).toBe(transferConnection(transfer(gtfs, "B", "C")))
+    ]
+  ),
+
+  test("knows whether a station is still reached by a transfer", () =>
+    val walks = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), st("C", 1015)])],
+      "transfers": byOrigin([
+        walk("A", "B", 10),
+        walk("B", "C", 10)
+      ])
+    })
+    val scanned = resultsFor(walks, { "A": 1000 })
+
+    scanned.setTransfer(transfer(walks, "A", "B"), 0)
+    scanned.setTransfer(transfer(walks, "B", "C"), 1)
+
+    val before = scanned.isReachedByTransfer(transfer(walks, "B", "C"), 1)
+
+    scanned.take(connection(walks, "1", "A", "C"))
+
+    return [
+      expect(before).toBe(true),
+      expect(scanned.isReachedByTransfer(transfer(walks, "B", "C"), 1)).toBe(false)
+    ]
+  ),
+
+  test("charges the interchange time at both ends of a transfer", () =>
+    val walking = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1015)
+        ]),
+        trip("2", [
+          st("C", 1574),
+          st("D", 1700)
+        ]),
+        trip("3", [
+          st("C", 1575),
+          st("D", 1700)
+        ])
+      ],
+      "transfers": byOrigin([walk("B", "C", 60)]),
+      "interchange": { "B": 300, "C": 200 }
+    })
+    val scanned = resultsFor(walking, { "A": 900 })
+
+    scanned.take(connection(walking, "1", "A", "B"))
+    scanned.setTransfer(transfer(walking, "B", "C"), 1)
+
+    return [
+      expect(scanned.isReachable(connection(walking, "2", "C", "D"))).toBe(false),
+      expect(scanned.isReachable(connection(walking, "3", "C", "D"))).toBe(true)
+    ]
+  ),
+
+  test("returns the connection index", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 })
+
+    scanned.take(connection(gtfs, "LN1111", "A", "B"))
+    scanned.setTransfer(transfer(gtfs, "B", "C"), 1)
+
+    return [
+      expect(labelOf(scanned.getConnectionIndex(), gtfs, "B", 1)).toBe(connection(gtfs, "LN1111", "A", "B")),
+      expect(labelOf(scanned.getConnectionIndex(), gtfs, "C", 2)).toBe(transferConnection(transfer(gtfs, "B", "C")))
+    ]
+  ),
+
+  test("indexes a station by the connection its trip was boarded from", () =>
+    val through = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), st("B", 1015), st("C", 1030)])]
+    })
+    val scanned = resultsFor(through, { "A": 900 })
+
+    scanned.take(connection(through, "1", "A", "B"))
+    scanned.take(connection(through, "1", "B", "C"))
+
+    return [
+      expect(labelOf(scanned.getConnectionIndex(), through, "C", 1)).toBe(connection(through, "1", "A", "B"))
+    ]
+  ),
+
+  test("is finished once a connection arrives after every destination was reached", () =>
+    val scanned = resultsFor(gtfs, { "A": 900 }, ["B"])
+    val before = scanned.isFinished(connection(gtfs, "LN1112", "A", "B"))
+
+    scanned.take(connection(gtfs, "LN1112", "A", "B"))
+
+    return [
+      expect(before).toBe(false),
+      expect(scanned.isFinished(connection(gtfs, "LN1112", "A", "B"))).toBe(false),
+      expect(scanned.isFinished(connection(gtfs, "LN1111", "A", "B"))).toBe(true)
+    ]
+  )
+])
+
+val factory = suite("ScanResultsFactory", [
+  test("creates a ScanResults object", () =>
+    val created = scanResultsFactory(gtfs).create({ "A": 900 }, [])
+
+    return [expect(length(created["origins"])).toBe(1)]
+  ),
+
+  test("needs room for at least one leg", () => [
+    expect(scanResultsFactory(gtfsOf(emptyFeed), 0) is Error).toBe(true)
+  ])
+])
+
+run([results, factory])

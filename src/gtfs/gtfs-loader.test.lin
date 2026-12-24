@@ -1,0 +1,228 @@
+import { length } from "std/array"
+import { map, range } from "std/iter"
+import { expect, toBe, test, suite, run } from "std/test"
+import { newService } from "../../lin_modules/gtfs-lin/src/service"
+import { GtfsData } from "./gtfs-loader"
+import { indexOf, nameOf, UNKNOWN_STOP } from "./stop-table"
+import { runningOn } from "./trip-calendar"
+import { allDays, byOrigin, emptyFeed, everyDay, gtfsOf, platforms, st, trip, walk } from "../../test/unit/util"
+
+// The connections as the stations they run between, in the order the scan reads them.
+val pairs = (gtfs: GtfsData): String[] =>
+  val connections = gtfs["connections"]
+  val stops = gtfs["stopTable"]
+
+  return range(0, connections["length"]).map(c =>
+    "${stops.nameOf(connections["departureStation"][c])}-${stops.nameOf(connections["arrivalStation"][c])}"
+  )
+
+run(suite("toGtfsData", [
+  test("creates connections between the stations the platforms belong to", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("DIS2", 1100), st("LST8", 1200)])]
+    })
+    val connections = gtfs["connections"]
+
+    return [
+      expect(pairs(gtfs)).toBe(["NRW-DIS", "DIS-LST"]),
+      expect(connections["departureTime"]).toBe([1000, 1100]),
+      expect(connections["arrivalTime"]).toBe([1100, 1200]),
+      expect(connections["board"]).toBe([0, 1]),
+      expect(connections["alight"]).toBe([1, 2]),
+      expect(gtfs["stopTable"].indexOf("NRW")).toBe(0),
+      expect(gtfs["stopTable"].indexOf("NRW1")).toBe(UNKNOWN_STOP),
+      expect(gtfs["stations"]["NRW1"]).toBe("NRW")
+    ]
+  ),
+
+  test("sorts the connections by arrival, keeping the order they were created in where they arrive together", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("D", 1300)
+        ]),
+        trip("2", [
+          st("B", 1100),
+          st("C", 1200)
+        ]),
+        trip("3", [
+          st("E", 1250),
+          st("F", 1300)
+        ])
+      ]
+    })
+
+    return [
+      expect(pairs(gtfs)).toBe(["B-C", "A-D", "E-F"]),
+      expect(gtfs["connections"]["trip"].map(t => gtfs["trips"][t]["tripId"])).toBe(["2", "1", "3"])
+    ]
+  ),
+
+  test("carries on past a call that can only be alighted at until one that can be boarded", () =>
+    val setDownOnly = { ...st("B", 1100), "pickUp": false }
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), setDownOnly, st("C", 1200)])]
+    })
+
+    return [expect(pairs(gtfs)).toBe(["A-B", "A-C"])]
+  ),
+
+  test("does not create a connection to or from a passing point", () =>
+    val passing = {
+      ...st("B", 1100),
+      "pickUp": false,
+      "dropOff": false
+    }
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), passing, st("C", 1200)])]
+    })
+
+    return [
+      expect(pairs(gtfs)).toBe(["A-C"]),
+      expect(gtfs["connections"]["alight"]).toBe([1])
+    ]
+  ),
+
+  test("does not create a connection between two platforms of one station", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("NRW2", 1005), st("LST8", 1200)])]
+    })
+
+    return [expect(pairs(gtfs)).toBe(["NRW-LST"])]
+  ),
+
+  test("adds the trip a passenger stays on across a coupling", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [
+        trip("front", [
+          st("NRW1", 1000),
+          st("DIS2", 1100)
+        ]),
+        trip("rear", [
+          st("DIS1", 1130),
+          st("LST8", 1230)
+        ])
+      ],
+      "links": [
+        {
+          "fromTripId": "front",
+          "toTripId": "rear",
+          "fromStop": "DIS2",
+          "toStop": "DIS1"
+        }
+      ]
+    })
+    val connections = gtfs["connections"]
+    val named = pairs(gtfs)
+
+    return [
+      expect(
+        range(0, connections["length"]).map(c => "${gtfs["trips"][connections["trip"][c]]["tripId"]}:${named[c]}")
+      ).toBe([
+        "front:NRW-DIS",
+        "front_rear:NRW-DIS",
+        "rear:DIS-LST",
+        "front_rear:DIS-LST"
+      ])
+    ]
+  ),
+
+  test("indexes footpaths by the origin station and drops those within one", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("DIS2", 1100)])],
+      "transfers": byOrigin([
+        walk("NRW1", "NRW2", 300),
+        walk("NRW1", "DIS2", 600),
+        walk("DIS1", "IPS1", 900)
+      ])
+    })
+    val transfers = gtfs["transfers"]
+    val stops = gtfs["stopTable"]
+    val from = (code: String): Int32[] =>
+      val s = stops.indexOf(code)
+      return range(transfers["offsets"][s], transfers["offsets"][s + 1]).map(t => t)
+
+    return [
+      expect(from("NRW").map(i => stops.nameOf(transfers["destination"][i]))).toBe(["DIS"]),
+      expect(from("NRW").map(i => transfers["duration"][i])).toBe([600]),
+      expect(from("DIS").map(i => transfers["transfer"][i]["destination"])).toBe(["IPS"]),
+      expect(length(from("IPS"))).toBe(0)
+    ]
+  ),
+
+  test("reports interchange time against the station, and none where the feed gives none", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("DIS2", 1100)])],
+      "interchange": { "NRW1": 300 }
+    })
+
+    return [
+      expect(gtfs["interchange"][gtfs["stopTable"].indexOf("NRW")]).toBe(300),
+      expect(gtfs["interchange"][gtfs["stopTable"].indexOf("DIS")]).toBe(0)
+    ]
+  ),
+
+  test("knows which trips run on a date, asking each distinct calendar once", () =>
+    val septemberOnly = newService(20260901, 20260907, allDays, {})
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip(
+          "1",
+          [
+            st("A", 1000),
+            st("B", 1100)
+          ],
+          everyDay
+        ),
+        trip(
+          "2",
+          [
+            st("B", 1200),
+            st("C", 1300)
+          ],
+          newService(20190101, 20991231, allDays, {})
+        ),
+        trip(
+          "3",
+          [
+            st("C", 1400),
+            st("D", 1500)
+          ],
+          septemberOnly
+        ),
+        trip(
+          "4",
+          [
+            st("D", 1600),
+            st("E", 1700)
+          ],
+          everyDay
+        )
+      ]
+    })
+    val calendar = gtfs["calendar"]
+    val later = calendar.runningOn(20260908, 2).map(v => v)
+    val earlier = calendar.runningOn(20260905, 6).map(v => v)
+
+    return [
+      expect(length(calendar["services"])).toBe(2),
+      expect(later).toBe([1u8, 1u8, 0u8, 1u8]),
+      expect(earlier).toBe([1u8, 1u8, 1u8, 1u8])
+    ]
+  )
+]))

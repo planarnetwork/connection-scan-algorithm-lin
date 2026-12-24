@@ -3,7 +3,7 @@
 import { arrayAllocateFilled, length, push, slice } from "std/array"
 import { for, map, range, while } from "std/iter"
 import { keys } from "std/object"
-import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { GTFSFeed, loadGTFS } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
 import { StopID, StopIndex, StopTime, Time, Transfer, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { normalise } from "../../lin_modules/gtfs-lin/src/normalise"
 import { ConnectionList, Connections, connectionList, push, sortByArrival } from "./connections"
@@ -29,6 +29,20 @@ export type GtfsData = {
   "stops": StopIndex,
   "stations": { StopID: StopID }
 }
+
+val toData = (feed: GTFSFeed | Error): GtfsData | Error =>
+  match feed
+    is Error => feed
+    else => toGtfsData(feed)
+
+// Returns connections, transfers and interchange times from the GTFS zip at a path.
+export val loadGtfs = (path: String): GtfsData | Error => toData(loadGTFS(path))
+
+// Returns connections, transfers and interchange times from a GTFS zip held in memory.
+export val loadGtfs = (bytes: UInt8[]): GtfsData | Error => toData(loadGTFS(bytes))
+
+// Returns connections, transfers and interchange times from a stream of a GTFS zip's bytes.
+export val loadGtfs = (stream: Stream<UInt8[]>): GtfsData | Error => toData(loadGTFS(stream))
 
 // Puts a feed into the terms the connection scan works in.
 //

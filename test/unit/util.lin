@@ -1,0 +1,193 @@
+import { length, push } from "std/array"
+import { Date } from "std/datetime"
+import { for, map, range, find } from "std/iter"
+import { StopID, Stop, StopTime, Time, Transfer, Trip, NO_END_TIME } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { ServiceCalendar, newService } from "../../lin_modules/gtfs-lin/src/service"
+import { ConnectionIndex, connectionScanAlgorithm } from "../../src/csa/connection-scan-algorithm"
+import { ScanResults, isReachable, setConnection } from "../../src/csa/scan-results"
+import { ScanResultsFactory, create, scanResultsFactory } from "../../src/csa/scan-results-factory"
+import { GtfsData, toGtfsData } from "../../src/gtfs/gtfs-loader"
+import { indexOf, nameOf } from "../../src/gtfs/stop-table"
+import { Connection } from "../../src/journey/connection"
+import { Journey } from "../../src/journey/journey"
+import { journeyFactory } from "../../src/journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery, plan } from "../../src/query/depart-after-query"
+import { multipleCriteriaFilter } from "../../src/query/multiple-criteria-filter"
+
+export val allDays = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+]
+
+export val everyDay = newService(20190101, 20991231, allDays, {})
+
+export val TUESDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 8
+}
+
+// A call at a stop, arriving and departing at the same time.
+export val st = (stop: StopID, time: Time): StopTime =>
+  {
+    "stop": stop,
+    "pickUp": true,
+    "dropOff": true,
+    "departureTime": time,
+    "arrivalTime": time
+  }
+
+// A call that can only be boarded.
+export val pickUpOnly = (stop: StopID, time: Time): StopTime => { ...st(stop, time), "dropOff": false }
+
+// A trip with the given calls, running every day unless given a calendar.
+export val trip = (tripId: String, stopTimes: StopTime[], service: ServiceCalendar = everyDay): Trip =>
+  {
+    "tripId": tripId,
+    "serviceId": tripId,
+    "service": service,
+    "stopTimes": stopTimes
+  }
+
+// A footpath, available all day.
+export val walk = (origin: StopID, destination: StopID, duration: Time): Transfer =>
+  {
+    "origin": origin,
+    "destination": destination,
+    "duration": duration,
+    "startTime": 0,
+    "endTime": NO_END_TIME
+  }
+
+// The footpaths indexed by the stop they leave from, as the loader gives them.
+export val byOrigin = (transfers: Transfer[]): { StopID: Transfer[] } =>
+  val index: { StopID: Transfer[] } = {}
+
+  transfers.for(transfer =>
+    index[transfer["origin"]] = index[transfer["origin"]] ?? []
+    index[transfer["origin"]].push(transfer)
+  )
+
+  return index
+
+// A feed of nothing, for a spec to fill in. A stop the feed has no entry for is a station of its own,
+// so a spec that is not about platforms can name its stations directly.
+export val emptyFeed: GTFSFeed = {
+  "trips": [],
+  "transfers": {},
+  "links": [],
+  "interchange": {},
+  "stops": {},
+  "routes": {},
+  "agencies": {},
+  "areas": {},
+  "shapes": {},
+  "feedInfo": null
+}
+
+export val station = (id: StopID): Stop =>
+  {
+    "id": id,
+    "code": id,
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "locationType": 1
+  }
+
+export val platform = (id: StopID, parentStation: StopID): Stop =>
+  {
+    "id": id,
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "locationType": 0,
+    "parentStation": parentStation
+  }
+
+// Stops that are platforms, each belonging to a station named by its stop_code. That is how the GB
+// rail feed identifies a station, and what the loader resolves a call to.
+export val platforms: { StopID: Stop } = {
+  "NRW": station("NRW"),
+  "NRW1": platform("NRW1", "NRW"),
+  "NRW2": platform("NRW2", "NRW"),
+  "DIS": station("DIS"),
+  "DIS1": platform("DIS1", "DIS"),
+  "DIS2": platform("DIS2", "DIS"),
+  "LST": station("LST"),
+  "LST8": platform("LST8", "LST"),
+  "IPS": station("IPS"),
+  "IPS1": platform("IPS1", "IPS")
+}
+
+// Faults, as a spec that asks for something the feed does not have cannot go on.
+val fail = (message: String): Int32 =>
+  val none: Int32[] = []
+  return none[0]
+
+export val gtfsOf = (feed: GTFSFeed): GtfsData =>
+  val gtfs = toGtfsData(feed)
+
+  if gtfs is Error then
+    val stop = fail(gtfs["message"])
+    return gtfsOf(emptyFeed)
+
+  return gtfs
+
+// The connection of a trip between two stations, which a spec names rather than numbers.
+export val connection = (gtfs: GtfsData, tripId: String, origin: StopID, destination: StopID): Connection =>
+  val connections = gtfs["connections"]
+  val found = range(0, connections["length"]).find(c =>
+    gtfs["trips"][connections["trip"][c]]["tripId"] == tripId && gtfs["stopTable"].nameOf(connections["departureStation"][c]) == origin && gtfs["stopTable"].nameOf(connections["arrivalStation"][c]) == destination
+  )
+
+  return found ?? fail("No connection of ${tripId} from ${origin} to ${destination}")
+
+// The footpath between two stations, as an index into the feed's transfers.
+export val transfer = (gtfs: GtfsData, origin: StopID, destination: StopID): Int32 =>
+  val transfers = gtfs["transfers"]
+  val found = range(0, length(transfers["transfer"])).find(t =>
+    gtfs["stopTable"].nameOf(transfers["origin"][t]) == origin && gtfs["stopTable"].nameOf(transfers["destination"][t]) == destination
+  )
+
+  return found ?? fail("No footpath from ${origin} to ${destination}")
+
+// How the station was reached in at most the legs
+export val labelOf = (index: ConnectionIndex, gtfs: GtfsData, code: StopID, legs: Int32): Connection =>
+  index["connections"][gtfs["stopTable"].indexOf(code) * index["levels"] + legs]
+
+export val resultsFor = (gtfs: GtfsData, origins: { StopID: Time }, destinations: StopID[] = []): ScanResults =>
+  scanResultsFactory(gtfs).create(origins, destinations)
+
+// Take a connection as the scan does, which is only once it has been found reachable.
+export val take = (results: ScanResults, c: Connection): Null =>
+  if !results.isReachable(c) then
+    val stop = fail("Connection ${c} is not reachable")
+    null
+
+  results.setConnection(c)
+
+export val queryOver = (gtfs: GtfsData): DepartAfterQuery => queryWith(gtfs, scanResultsFactory(gtfs))
+
+export val queryWith = (gtfs: GtfsData, factory: ScanResultsFactory): DepartAfterQuery =>
+  departAfterQuery(
+    connectionScanAlgorithm(gtfs, factory),
+    journeyFactory(gtfs),
+    [multipleCriteriaFilter()]
+  )
+
+// Plan over a feed with the pieces a caller would wire together.
+export val planOver = (feed: GTFSFeed, origins: StopID[], destinations: StopID[], time: Time): Journey[] =>
+  queryOver(gtfsOf(feed)).plan(origins, destinations, TUESDAY, time)
+
+// Each leg as the trip it was taken on and the stations it ran between, or a walk.
+export val legsOf = (journey: Journey): String[] =>
+  journey["legs"].map(leg =>
+    match leg
+      has { "trip": ridden } => "${ridden["tripId"]}:${leg["origin"]}-${leg["destination"]}"
+      else => "walk:${leg["origin"]}-${leg["destination"]}"
+  )

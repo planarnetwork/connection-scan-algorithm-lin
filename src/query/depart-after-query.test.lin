@@ -1,0 +1,195 @@
+import { length } from "std/array"
+import { map } from "std/iter"
+import { expect, toBe, test, suite, run } from "std/test"
+import { newService } from "../../lin_modules/gtfs-lin/src/service"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { Journey } from "../journey/journey"
+import { DepartAfterQuery, plan } from "./depart-after-query"
+import { TUESDAY, allDays, emptyFeed, gtfsOf, platforms, queryOver, st, trip } from "../../test/unit/util"
+
+val queryFor = (feed: GTFSFeed): DepartAfterQuery => queryOver(gtfsOf({ ...feed, "stops": platforms }))
+
+val tripsOf = (journey: Journey): String[] =>
+  journey["legs"].map(leg =>
+    match leg
+      has { "trip": ridden } => ridden["tripId"]
+      else => "walk"
+  )
+
+val front = trip("front", [
+  st("NRW1", 1000),
+  st("DIS2", 1100)
+])
+val rear = trip("rear", [
+  st("DIS1", 1130),
+  st("LST8", 1230)
+])
+val coupling = {
+  "fromTripId": "front",
+  "toTripId": "rear",
+  "fromStop": "DIS2",
+  "toStop": "DIS1"
+}
+
+// A query over a single trip running on the given date alone.
+val runningOnly = (date: Int32): DepartAfterQuery =>
+  queryFor({
+    ...emptyFeed,
+    "trips": [
+      trip(
+        "1",
+        [
+          st("NRW1", 1000),
+          st("DIS2", 1100)
+        ],
+        newService(date, date, allDays, {})
+      )
+    ]
+  })
+
+run(suite("DepartAfterQuery", [
+  test("plans between stations and returns the platforms used", () =>
+    val journey = queryFor({ ...emptyFeed, "trips": [front] }).plan(["NRW"], ["DIS"], TUESDAY, 900)[0]
+    val leg = journey["legs"][0]
+
+    return match leg
+      has { stopTimes } =>
+        [
+          expect(journey["origin"]).toBe("NRW"),
+          expect(journey["destination"]).toBe("DIS"),
+          expect(stopTimes.map(s => s["stop"])).toBe(["NRW1", "DIS2"])
+        ]
+      else => [expect("walk").toBe("a timetable leg")]
+  ),
+
+  test("stays aboard across a coupling rather than changing where there is time to", () =>
+    val journeys = queryFor({
+      ...emptyFeed,
+      "trips": [front, rear],
+      "links": [coupling],
+      "interchange": { "DIS": 10 }
+    }).plan(["NRW"], ["LST"], TUESDAY, 900)
+
+    return [
+      expect(length(journeys)).toBe(1),
+      expect(tripsOf(journeys[0])).toBe(["front_rear"]),
+      expect(journeys[0]["departureTime"]).toBe(1000),
+      expect(journeys[0]["arrivalTime"]).toBe(1230)
+    ]
+  ),
+
+  test("stays aboard across a coupling that is shorter than the interchange time", () =>
+    val journeys = queryFor({
+      ...emptyFeed,
+      "trips": [front, rear],
+      "links": [coupling],
+      "interchange": { "DIS": 3600 }
+    }).plan(["NRW"], ["LST"], TUESDAY, 900)
+
+    return [
+      expect(length(journeys)).toBe(1),
+      expect(tripsOf(journeys[0])).toBe(["front_rear"])
+    ]
+  ),
+
+  test("stays aboard the portion that goes where the passenger is going after a split", () =>
+    val toIpswich = trip("ips", [
+      st("DIS1", 1130),
+      st("IPS1", 1200)
+    ])
+    val journeys = queryFor({
+      ...emptyFeed,
+      "trips": [front, rear, toIpswich],
+      "links": [
+        coupling,
+        {
+          "fromTripId": "front",
+          "toTripId": "ips",
+          "fromStop": "DIS2",
+          "toStop": "DIS1"
+        }
+      ],
+      "interchange": { "DIS": 10 }
+    }).plan(["NRW"], ["IPS"], TUESDAY, 900)
+
+    return [
+      expect(length(journeys)).toBe(1),
+      expect(tripsOf(journeys[0])).toBe(["front_ips"])
+    ]
+  ),
+
+  test("stays aboard a portion that leaves after midnight on the next service day", () =>
+    val tuesdayOnly = newService(20260908, 20260908, allDays, {})
+    val wednesdayOnly = newService(20260909, 20260909, allDays, {})
+    val late = trip(
+      "late",
+      [
+        st("NRW1", 84000),
+        st("DIS2", 85800)
+      ],
+      tuesdayOnly
+    )
+    val afterMidnight = trip(
+      "after",
+      [
+        st("DIS1", 600),
+        st("LST8", 4200)
+      ],
+      wednesdayOnly
+    )
+    val journeys = queryFor({
+      ...emptyFeed,
+      "trips": [late, afterMidnight],
+      "links": [
+        {
+          "fromTripId": "late",
+          "toTripId": "after",
+          "fromStop": "DIS2",
+          "toStop": "DIS1"
+        }
+      ],
+      "interchange": { "DIS": 3600 }
+    }).plan(["NRW"], ["LST"], TUESDAY, 80000)
+
+    return [
+      expect(length(journeys)).toBe(1),
+      expect(tripsOf(journeys[0])).toBe(["late_after"]),
+      expect(journeys[0]["arrivalTime"]).toBe(86400 + 4200)
+    ]
+  ),
+
+  test("asks the calendar for the date of the query", () => [
+    expect(length(runningOnly(20260908).plan(["NRW"], ["DIS"], TUESDAY, 900))).toBe(1),
+    expect(length(runningOnly(20260907).plan(["NRW"], ["DIS"], TUESDAY, 900))).toBe(0)
+  ]),
+
+  test("asks the calendar for the day of the week of the query", () =>
+    val tuesdays = [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+    val query = queryFor({
+      ...emptyFeed,
+      "trips": [
+        trip(
+          "1",
+          [
+            st("NRW1", 1000),
+            st("DIS2", 1100)
+          ],
+          newService(20260901, 20260930, tuesdays, {})
+        )
+      ]
+    })
+
+    return [
+      expect(length(query.plan(["NRW"], ["DIS"], TUESDAY, 900))).toBe(1),
+      expect(length(query.plan(["NRW"], ["DIS"], { "year": 2026, "month": 9, "day": 9 }, 900))).toBe(0)
+    ]
+  )
+]))

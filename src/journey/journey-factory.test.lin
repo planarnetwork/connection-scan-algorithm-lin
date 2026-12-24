@@ -1,0 +1,104 @@
+import { length } from "std/array"
+import { map } from "std/iter"
+import { expect, toBe, test, suite, run } from "std/test"
+import { setTransfer, getConnectionIndex } from "../csa/scan-results"
+import { getJourneys, journeyFactory } from "./journey-factory"
+import { byOrigin, connection, emptyFeed, gtfsOf, legsOf, platforms, resultsFor, st, take, transfer, trip, walk } from "../../test/unit/util"
+
+run(suite("JourneyFactory", [
+  test("creates a journey from a connection index", () =>
+    val gtfs = gtfsOf({ ...emptyFeed, "trips": [trip("1", [st("A", 1000), st("B", 1030)])] })
+    val results = resultsFor(gtfs, { "A": 1000 })
+
+    results.take(connection(gtfs, "1", "A", "B"))
+
+    val journey = journeyFactory(gtfs).getJourneys(results.getConnectionIndex(), ["B"])[0]
+
+    return [
+      expect(journey["origin"]).toBe("A"),
+      expect(journey["destination"]).toBe("B"),
+      expect(journey["departureTime"]).toBe(1000),
+      expect(journey["arrivalTime"]).toBe(1030)
+    ]
+  ),
+
+  test("returns no journey to a destination that was not reached or the feed does not have", () =>
+    val gtfs = gtfsOf({ ...emptyFeed, "trips": [trip("1", [st("A", 1000), st("B", 1030)])] })
+    val results = resultsFor(gtfs, { "A": 1000 })
+
+    return [
+      expect(length(journeyFactory(gtfs).getJourneys(results.getConnectionIndex(), ["B", "Z"]))).toBe(0)
+    ]
+  ),
+
+  test("calculates the departure time", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("B", 1100), st("C", 1130)])],
+      "transfers": byOrigin([walk("A", "B", 60)])
+    })
+    val results = resultsFor(gtfs, { "A": 1000 })
+
+    results.setTransfer(transfer(gtfs, "A", "B"), 0)
+    results.take(connection(gtfs, "1", "B", "C"))
+
+    val journey = journeyFactory(gtfs).getJourneys(results.getConnectionIndex(), ["C"])[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["walk:A-B", "1:B-C"]),
+      expect(journey["departureTime"]).toBe(1040),
+      expect(journey["arrivalTime"]).toBe(1130)
+    ]
+  ),
+
+  test("calculates the arrival time", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("B", 1100), st("C", 1130)])],
+      "transfers": byOrigin([
+        walk("A", "B", 60),
+        walk("C", "D", 60)
+      ])
+    })
+    val results = resultsFor(gtfs, { "A": 1000 })
+
+    results.setTransfer(transfer(gtfs, "A", "B"), 0)
+    results.take(connection(gtfs, "1", "B", "C"))
+    results.setTransfer(transfer(gtfs, "C", "D"), 2)
+
+    val journey = journeyFactory(gtfs).getJourneys(results.getConnectionIndex(), ["D"])[0]
+
+    return [
+      expect(legsOf(journey)).toBe(["walk:A-B", "1:B-C", "walk:C-D"]),
+      expect(journey["departureTime"]).toBe(1040),
+      expect(journey["arrivalTime"]).toBe(1190)
+    ]
+  ),
+
+  test("names the platforms a leg uses and leaves out the points it passes through", () =>
+    val passing = {
+      ...st("DIS2", 1100),
+      "pickUp": false,
+      "dropOff": false
+    }
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), passing, st("LST8", 1200)])]
+    })
+    val results = resultsFor(gtfs, { "NRW": 900 })
+
+    results.take(connection(gtfs, "1", "NRW", "LST"))
+
+    val leg = journeyFactory(gtfs).getJourneys(results.getConnectionIndex(), ["LST"])[0]["legs"][0]
+
+    return match leg
+      has { stopTimes } =>
+        [
+          expect(leg["origin"]).toBe("NRW"),
+          expect(leg["destination"]).toBe("LST"),
+          expect(stopTimes.map(s => s["stop"])).toBe(["NRW1", "LST8"])
+        ]
+      else => [expect("walk").toBe("a timetable leg")]
+  )
+]))
