@@ -20,3 +20,17 @@ cmp original.txt port.txt
 
 Result over the GB rail feed of 17 December 2026: the two files are identical, 371,008 lines holding
 336 queries and 85,356 journeys with 244,008 train legs and 40,959 footpaths.
+
+Before a release
+----------------
+
+`query-times.lin` runs the queries of `../queries.lin` with the multiple criteria filter and writes
+only their time. Run it on the last release and on the change, and compare both the times and the
+instructions. Anything over 2% up needs a reason.
+
+```
+lin build query-times.lin -o query-times
+./query-times gtfs.zip
+LIN_NO_AVX512=1 lin build query-times.lin -o query-counts
+valgrind --tool=callgrind ./query-counts gtfs.zip
+```
