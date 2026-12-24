@@ -1,7 +1,8 @@
 // Implementation of the connection scan algorithm.
 
+import { min } from "std/array"
 import { for, range, while } from "std/iter"
-import { keys } from "std/object"
+import { values } from "std/object"
 import { DateNumber, DayOfWeek, StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { firstArrivingAt } from "../gtfs/connections"
 import { GtfsData } from "../gtfs/gtfs-loader"
@@ -37,17 +38,9 @@ export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, 
   val connections = csa["gtfs"]["connections"]
   val results = csa["resultsFactory"].create(origins, destinations)
   val running = csa["gtfs"]["calendar"].runningOn(date, dow)
-  var departureTime: Time = NOT_REACHED
-
-  keys(origins).for(code =>
-    val time = origins[code] ?? NOT_REACHED
-
-    if time < departureTime then departureTime = time
-  )
-
   results.getOrigins().for(origin => scanTransfers(csa, results, origin, 0))
 
-  var c = firstArrivingAt(connections, departureTime)
+  var c = firstArrivingAt(connections, min([NOT_REACHED, ...values(origins)]))
 
   while(() =>
     if c >= connections["length"] || results.isFinished(c) then return false
