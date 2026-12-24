@@ -18,7 +18,7 @@ Additional features not in the paper implementation:
 
 ## Usage
 
-It will work with any well formed GTFS data set.
+Needs Lin 2.1.0 or later. It will work with any well formed GTFS data set.
 
 Reading the feed is [gtfs-lin](https://github.com/planarnetwork/gtfs-lin)'s job, and it is the only
 dependency. Name this package in the `dependencies` of your `lin-package.json` and run

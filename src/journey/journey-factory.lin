@@ -1,7 +1,7 @@
 // Creates journeys from the connection index created by the connection scan algorithm.
 
-import { length, push, reverse, slice } from "std/array"
-import { filter, for, range, while } from "std/iter"
+import { compact, findIndex, length, push, reverse, slice } from "std/array"
+import { filter, findMap, map, while } from "std/iter"
 import { StopID, StopTime, Time, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { isCall } from "../../lin_modules/gtfs-lin/src/normalise"
 import { ConnectionIndex } from "../csa/connection-scan-algorithm"
@@ -19,14 +19,10 @@ export val journeyFactory = (gtfs: GtfsData): JourneyFactory => { "gtfs": gtfs }
 // Extract a result for each destination in the list: its earliest arrival, in the fewest legs that
 // arrive then.
 export val getJourneys = (factory: JourneyFactory, index: ConnectionIndex, destinations: StopID[]): Journey[] =>
-  val journeys: Journey[] = []
-
-  destinations.for(destination =>
-    val legs = getLegs(factory, index, destination)
-    if legs != null then journeys.push(getJourney(legs))
-  )
-
-  return journeys
+  destinations
+    .map(destination => getLegs(factory, index, destination))
+    .compact()
+    .map(getJourney)
 
 // Iterate backwards from the destination to the origin, each label giving the leg that reached it.
 // The label before a leg is the fewest legs its station was reached in, in time for the leg: the
@@ -110,31 +106,15 @@ val toLeg = (factory: JourneyFactory, connection: Connection, station: StopIdx):
 // says which platform it uses at each end, but the points the trip only passes are left out.
 val getStopTimes = (factory: JourneyFactory, trip: Trip, origin: StopID, departureTime: Time, destination: StopID): StopTime[] | Null =>
   val stopTimes = trip["stopTimes"]
-  var start = -1
-  var end = -1
-  var i = 0
-
-  while(() =>
-    if i >= length(stopTimes) then return false
-
-    val c = stopTimes[i]
-
-    if start == -1 then
-      if c["pickUp"] && c["departureTime"] >= departureTime && stationOf(factory, c) == origin then
-        start = i
-      else
-        null
-    else if c["dropOff"] && stationOf(factory, c) == destination then
-      end = i
-      return false
-
-    i = i + 1
-    return true
+  val start = stopTimes.findIndex(c =>
+    c["pickUp"] && c["departureTime"] >= departureTime && stationOf(factory, c) == origin
   )
+  val end = stopTimes.findIndex((c, i) => c["dropOff"] && i > start && stationOf(factory, c) == destination)
 
-  if start == -1 || end == -1 then return null
-
-  return stopTimes.slice(start, end + 1).filter(c => isCall(c))
+  return if start == -1 || end == -1 then
+    null
+  else
+    stopTimes.slice(start, end + 1).filter(isCall)
 
 val stationOf = (factory: JourneyFactory, stopTime: StopTime): StopID =>
   factory["gtfs"]["stations"][stopTime["stop"]] ?? stopTime["stop"]
@@ -148,47 +128,28 @@ val getJourney = (legs: AnyLeg[]): Journey =>
     "legs": legs
   }
 
+// The first vehicle's departure, less the walking before it
 val getDepartureTime = (legs: AnyLeg[]): Time =>
   var transferDuration = 0
-  var departureTime = 0
-  var i = 0
 
-  while(() =>
-    if i >= length(legs) then return false
-
-    val leg = legs[i]
-    i = i + 1
-
+  return legs.findMap(leg =>
     match leg
-      is TimetableLeg =>
-        departureTime = leg["stopTimes"][0]["departureTime"] - transferDuration
-        return false
+      is TimetableLeg => leg["stopTimes"][0]["departureTime"] - transferDuration
       else =>
         transferDuration = transferDuration + leg["duration"]
-        return true
-  )
+        return null
+  ) ?? 0
 
-  return departureTime
-
+// The last vehicle's arrival, plus the walking after it
 val getArrivalTime = (legs: AnyLeg[]): Time =>
   var transferDuration = 0
-  var arrivalTime = 0
-  var i = length(legs) - 1
 
-  while(() =>
-    if i < 0 then return false
-
-    val leg = legs[i]
-    i = i - 1
-
-    match leg
-      is TimetableLeg =>
-        val stopTimes = leg["stopTimes"]
-        arrivalTime = stopTimes[length(stopTimes) - 1]["arrivalTime"] + transferDuration
-        return false
-      else =>
-        transferDuration = transferDuration + leg["duration"]
-        return true
-  )
-
-  return arrivalTime
+  return legs
+    .reverse()
+    .findMap(leg =>
+      match leg
+        is TimetableLeg => leg["stopTimes"][length(leg["stopTimes"]) - 1]["arrivalTime"] + transferDuration
+        else =>
+          transferDuration = transferDuration + leg["duration"]
+          return null
+    ) ?? 0

@@ -2,7 +2,7 @@
 //
 // A scan asks about every connection it reads, and there are far fewer calendars than trips, so each
 // distinct calendar is asked once for the date and the answer is kept until a scan asks about
-// another. Calendars are told apart by their key, where the original tells its objects apart.
+// another. Calendars are told apart by their key.
 
 import { arrayAllocateFilled, length, push } from "std/array"
 import { for, map, range } from "std/iter"
@@ -20,18 +20,16 @@ export type TripCalendar = {
 export val tripCalendar = (trips: Trip[]): TripCalendar =>
   val serviceIndex: { String: Int32 } = {}
   val services: ServiceCalendar[] = []
-  val tripService = arrayAllocateFilled(length(trips), 0)
-
-  range(0, length(trips)).for(t =>
-    val service = trips[t]["service"]
+  val tripService = trips.map(trip =>
+    val service = trip["service"]
     val known = serviceIndex[service["key"]]
 
-    if known != null then
-      tripService[t] = known
-    else
-      tripService[t] = length(services)
-      serviceIndex[service["key"]] = length(services)
-      services.push(service)
+    if known != null then return known
+
+    serviceIndex[service["key"]] = length(services)
+    services.push(service)
+
+    return length(services) - 1
   )
 
   return {
