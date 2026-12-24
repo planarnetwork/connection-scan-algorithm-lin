@@ -1,7 +1,7 @@
 // Filters journeys based on a number of configurable criteria.
 
 import { length, sort } from "std/array"
-import { every, filter, map, range, some } from "std/iter"
+import { drop, every, filter, some } from "std/iter"
 import { Journey } from "../journey/journey"
 import { JourneyFilter } from "./journey-filter"
 
@@ -21,9 +21,7 @@ export val multipleCriteriaFilter = (criteria: FilterCriteria[] = [earliestArriv
 val apply = (journeys: Journey[], criteria: FilterCriteria[]): Journey[] =>
   val sorted = journeys.sort(byDeparture)
 
-  return range(0, length(sorted))
-    .filter(i => compare(sorted, i, criteria))
-    .map(i => sorted[i])
+  return sorted.filter((journey, i) => compare(journey, sorted.drop(i + 1), criteria))
 
 // Sort by departure time ascending and arrival time descending as a tie breaker
 val byDeparture = (a: Journey, b: Journey): Int32 =>
@@ -35,7 +33,5 @@ val byDeparture = (a: Journey, b: Journey): Int32 =>
     length(b["legs"]) - length(a["legs"])
 
 // Keeps the journey as long as there is no subsequent journey that is better in every regard.
-val compare = (journeys: Journey[], index: Int32, criteria: FilterCriteria[]): Boolean =>
-  val journey = journeys[index]
-
-  return !range(index + 1, length(journeys)).some(j => criteria.every(better => better(journey, journeys[j])))
+val compare = (journey: Journey, later: Journey[], criteria: FilterCriteria[]): Boolean =>
+  !later.some(other => criteria.every(better => better(journey, other)))
