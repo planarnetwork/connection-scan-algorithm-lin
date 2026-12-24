@@ -1,0 +1,55 @@
+// Which trips run on a date.
+//
+// A scan asks about every connection it reads, and there are far fewer calendars than trips, so each
+// distinct calendar is asked once for the date and the answer is kept until a scan asks about
+// another. Calendars are told apart by their key, where the original tells its objects apart.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, map, range } from "std/iter"
+import { DateNumber, DayOfWeek, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { ServiceCalendar, runsOn } from "../../lin_modules/gtfs-lin/src/service"
+
+export type TripCalendar = {
+  // index into services of each trip's calendar
+  "tripService": Int32[],
+  "services": ServiceCalendar[],
+  "running": UInt8[],
+  "date": DateNumber
+}
+
+export val tripCalendar = (trips: Trip[]): TripCalendar =>
+  val serviceIndex: { String: Int32 } = {}
+  val services: ServiceCalendar[] = []
+  val tripService = arrayAllocateFilled(length(trips), 0)
+
+  range(0, length(trips)).for(t =>
+    val service = trips[t]["service"]
+    val known = serviceIndex[service["key"]]
+
+    if known != null then
+      tripService[t] = known
+    else
+      tripService[t] = length(services)
+      serviceIndex[service["key"]] = length(services)
+      services.push(service)
+  )
+
+  return {
+    "tripService": tripService,
+    "services": services,
+    "running": arrayAllocateFilled(length(trips), 0u8),
+    "date": -1
+  }
+
+// For each trip, 1 if it runs on the date and 0 if not
+export val runningOn = (calendar: TripCalendar, date: DateNumber, dow: DayOfWeek): UInt8[] =>
+  if calendar["date"] != date then
+    val services = calendar["services"].map(service => if service.runsOn(date, dow) then 1u8 else 0u8)
+    val tripService = calendar["tripService"]
+    val running = calendar["running"]
+
+    range(0, length(tripService)).for(t => running[t] = services[tripService[t]])
+
+    calendar["date"] = date
+
+  return calendar["running"]

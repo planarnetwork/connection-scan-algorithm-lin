@@ -1,0 +1,8 @@
+{
+  "name": "connection-scan-algorithm-lin",
+  "version": "0.1.0",
+  "files": ["src"],
+  "dependencies": {
+    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.1.0", "sha256": "da5808c22da643327d0f8ad70cc4939ca7ea18750ead728e1f277c9bfbb7ccef" }
+  }
+}

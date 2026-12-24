@@ -1,0 +1,35 @@
+// Implementation of CSA that searches for journeys between a set of origin and destinations.
+//
+// The date is a std/datetime Date, which has no time of day or time zone for the date number and the
+// day of week to disagree about.
+
+import { Date } from "std/datetime"
+import { for, map, reduce } from "std/iter"
+import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { getDateNumber, getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
+import { ConnectionScanAlgorithm, OriginDepartureTimes, scan } from "../csa/connection-scan-algorithm"
+import { Journey } from "../journey/journey"
+import { JourneyFactory, getJourneys } from "../journey/journey-factory"
+import { JourneyFilter } from "./journey-filter"
+
+export type DepartAfterQuery = { "csa": ConnectionScanAlgorithm, "resultsFactory": JourneyFactory, "filters": JourneyFilter[] }
+
+export val departAfterQuery = (csa: ConnectionScanAlgorithm, resultsFactory: JourneyFactory, filters: JourneyFilter[] = []): DepartAfterQuery =>
+  {
+    "csa": csa,
+    "resultsFactory": resultsFactory,
+    "filters": filters
+  }
+
+// Plan a journey between the origin and destination set of stations on the given date and time
+export val plan = (query: DepartAfterQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time): Journey[] =>
+  val originTimes: OriginDepartureTimes = {}
+
+  origins.for(origin => originTimes[origin] = time)
+
+  val dateNumber = getDateNumber(date)
+  val results = query["csa"].scan(originTimes, destinations, dateNumber, getDayOfWeek(dateNumber))
+  val journeys = query["resultsFactory"].getJourneys(results, destinations)
+
+  // apply each filter to the results
+  return query["filters"].reduce(journeys, (rs, filter) => filter["apply"](rs))

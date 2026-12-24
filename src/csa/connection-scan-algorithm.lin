@@ -1,0 +1,92 @@
+// Implementation of the connection scan algorithm.
+
+import { for, range, while } from "std/iter"
+import { keys } from "std/object"
+import { DateNumber, DayOfWeek, StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { firstArrivingAt } from "../gtfs/connections"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { StopIdx } from "../gtfs/stop-table"
+import { runningOn } from "../gtfs/trip-calendar"
+import { Connection } from "../journey/connection"
+import { NOT_REACHED, ScanResults, getConnectionIndex, getLegsAfterWalking, getOrigins, isBetter, isFinished, isReachable, isReachedByTransfer, isTransferBetter, setConnection, setTransfer } from "./scan-results"
+import { ScanResultsFactory, create } from "./scan-results-factory"
+
+export type ConnectionScanAlgorithm = { "gtfs": GtfsData, "resultsFactory": ScanResultsFactory }
+
+// How each station was reached soonest in each number of legs. A station has a row of `levels` labels,
+// so the label of a station in some legs is at `station * levels + legs`: the soonest it was reached
+// in at most that many. The first label is the origins, reached in none, and the only label an origin's
+// departure time is in. The last holds that many legs or more.
+//
+// `boardingTimes` is when a passenger reaching the station by the label can board a trip there: the
+// arrival plus the station's interchange time, or the departure time at an origin. NOT_REACHED where
+// nothing reaches it in so few legs.
+//
+// `connections` is the connection the last leg's trip was boarded from, or the footpath, or
+// NO_CONNECTION at an origin or where nothing reaches the station. Each is one leg.
+export type ConnectionIndex = { "levels": Int32, "boardingTimes": Time[], "connections": Connection[] }
+
+// Index of departure stations and their departure time
+export type OriginDepartureTimes = { StopID: Time }
+
+export val connectionScanAlgorithm = (gtfs: GtfsData, resultsFactory: ScanResultsFactory): ConnectionScanAlgorithm =>
+  { "gtfs": gtfs, "resultsFactory": resultsFactory }
+
+// Return an index of how each station was reached soonest in each number of legs.
+export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, destinations: StopID[], date: DateNumber, dow: DayOfWeek): ConnectionIndex =>
+  val connections = csa["gtfs"]["connections"]
+  val results = csa["resultsFactory"].create(origins, destinations)
+  val running = csa["gtfs"]["calendar"].runningOn(date, dow)
+  var departureTime: Time = NOT_REACHED
+
+  keys(origins).for(code =>
+    val time = origins[code] ?? NOT_REACHED
+
+    if time < departureTime then departureTime = time
+  )
+
+  results.getOrigins().for(origin => scanTransfers(csa, results, origin, 0))
+
+  var c = firstArrivingAt(connections, departureTime)
+
+  while(() =>
+    if c >= connections["length"] || results.isFinished(c) then return false
+
+    if running[connections["trip"][c]] == 1u8 && results.isReachable(c) && results.isBetter(c) then
+      val legs = results.setConnection(c)
+
+      if legs != 0 then
+        scanTransfers(csa, results, connections["arrivalStation"][c], legs)
+
+    c = c + 1
+    return true
+  )
+
+  return results.getConnectionIndex()
+
+// Walk every footpath out of a station whenever it is reached sooner in some number of legs than
+// it was, not only the first time: a station first reached on foot is often then reached sooner by
+// train, and the footpaths onwards from it have to start from the earlier time and count on from
+// the legs it was reached in.
+//
+// Every footpath out of the station is taken before any is walked on from. Walking on from each as
+// it is taken would walk on from a station reached through a neighbour, only to reach it sooner
+// directly and walk on from it all over again.
+val scanTransfers = (csa: ConnectionScanAlgorithm, results: ScanResults, origin: StopIdx, legs: Int32): Null =>
+  val transfers = csa["gtfs"]["transfers"]
+  val start = transfers["offsets"][origin]
+  val end = transfers["offsets"][origin + 1]
+
+  range(start, end).for(t =>
+    if results.isTransferBetter(t, legs) then results.setTransfer(t, legs)
+  )
+
+  range(start, end).for(t =>
+    if results.isReachedByTransfer(t, legs) then
+      scanTransfers(
+        csa,
+        results,
+        transfers["destination"][t],
+        results.getLegsAfterWalking(legs)
+      )
+  )

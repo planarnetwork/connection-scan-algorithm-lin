@@ -1,0 +1,118 @@
+// Every connection in the timetable as parallel arrays.
+//
+// The list of connections grows by pushing onto its arrays, where the original doubles typed arrays
+// of its own.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, range, while } from "std/iter"
+import { Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { StopIdx } from "./stop-table"
+
+// Connection `c` is `departureStation[c]`, `arrivalTime[c]` and so on. A scan reads millions of them
+// in order, and reading numbers out of arrays is far quicker than reading fields out of an object each.
+//
+// `trip` indexes the feed's trips. `board` and `alight` are the positions within the trip's calls of
+// the calls the connection is boarded and alighted at.
+export type Connections = { "length": Int32, "departureStation": StopIdx[], "arrivalStation": StopIdx[], "departureTime": Time[], "arrivalTime": Time[], "trip": Int32[], "board": Int32[], "alight": Int32[] }
+
+// Connections as they are added, which become Connections once they are sorted.
+export type ConnectionList = { "departureStation": StopIdx[], "arrivalStation": StopIdx[], "departureTime": Time[], "arrivalTime": Time[], "trip": Int32[], "board": Int32[], "alight": Int32[] }
+
+export val connectionList = (): ConnectionList =>
+  val departureStation: StopIdx[] = []
+  val arrivalStation: StopIdx[] = []
+  val departureTime: Time[] = []
+  val arrivalTime: Time[] = []
+  val trip: Int32[] = []
+  val board: Int32[] = []
+  val alight: Int32[] = []
+  return {
+    "departureStation": departureStation,
+    "arrivalStation": arrivalStation,
+    "departureTime": departureTime,
+    "arrivalTime": arrivalTime,
+    "trip": trip,
+    "board": board,
+    "alight": alight
+  }
+
+export val push = (list: ConnectionList, departureStation: StopIdx, arrivalStation: StopIdx, departureTime: Time, arrivalTime: Time, trip: Int32, board: Int32, alight: Int32): Null =>
+  list["departureStation"].push(departureStation)
+  list["arrivalStation"].push(arrivalStation)
+  list["departureTime"].push(departureTime)
+  list["arrivalTime"].push(arrivalTime)
+  list["trip"].push(trip)
+  list["board"].push(board)
+  list["alight"].push(alight)
+
+// The connections sorted by arrival time. Times are whole seconds within a day or two, so a
+// counting sort does this in linear time, and it is stable: connections arriving together keep the
+// order they were added in.
+export val sortByArrival = (list: ConnectionList): Connections =>
+  val arrivalTime = list["arrivalTime"]
+  val count = length(arrivalTime)
+  var latest: Time = 0
+
+  range(0, count).for(c =>
+    if arrivalTime[c] > latest then latest = arrivalTime[c]
+  )
+
+  val position = arrayAllocateFilled(latest + 2, 0)
+
+  range(0, count).for(c =>
+    val slot = arrivalTime[c] + 1
+    position[slot] = position[slot] + 1
+  )
+
+  range(1, length(position)).for(time => position[time] = position[time] + position[time - 1])
+
+  val sorted = allocate(count)
+
+  range(0, count).for(c =>
+    val arrival = arrivalTime[c]
+    val to = position[arrival]
+    position[arrival] = to + 1
+
+    sorted["departureStation"][to] = list["departureStation"][c]
+    sorted["arrivalStation"][to] = list["arrivalStation"][c]
+    sorted["departureTime"][to] = list["departureTime"][c]
+    sorted["arrivalTime"][to] = arrival
+    sorted["trip"][to] = list["trip"][c]
+    sorted["board"][to] = list["board"][c]
+    sorted["alight"][to] = list["alight"][c]
+  )
+
+  return sorted
+
+// The first connection arriving at or after the time. Nothing arriving earlier can have been
+// boarded after it, so that is where a scan from the time starts.
+export val firstArrivingAt = (connections: Connections, time: Time): Int32 =>
+  var low = 0
+  var high = connections["length"]
+
+  while(() =>
+    if low >= high then return false
+
+    val middle = low + (high - low) / 2
+
+    if connections["arrivalTime"][middle] < time then
+      low = middle + 1
+    else
+      high = middle
+
+    return true
+  )
+
+  return low
+
+val allocate = (count: Int32): Connections =>
+  {
+    "length": count,
+    "departureStation": arrayAllocateFilled(count, 0),
+    "arrivalStation": arrayAllocateFilled(count, 0),
+    "departureTime": arrayAllocateFilled(count, 0),
+    "arrivalTime": arrayAllocateFilled(count, 0),
+    "trip": arrayAllocateFilled(count, 0),
+    "board": arrayAllocateFilled(count, 0),
+    "alight": arrayAllocateFilled(count, 0)
+  }

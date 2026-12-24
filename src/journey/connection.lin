@@ -1,0 +1,18 @@
+import { Connections } from "../gtfs/connections"
+
+// How a station was reached: a connection by its index into the feed's connections, or a footpath
+// by its index into the feed's transfers. They are told apart by sign, so that one array can hold
+// how every station was reached.
+export type Connection = Int32
+
+// A station reached by nothing: an origin, or one not reached at all
+export val NO_CONNECTION: Connection = -1
+
+export val transferConnection = (transfer: Int32): Connection => -2 - transfer
+
+export val isTransferConnection = (connection: Connection): Boolean => connection <= -2
+
+export val transferOf = (connection: Connection): Int32 => -2 - connection
+
+export val isChangeRequired = (connections: Connections, a: Connection, b: Connection): Boolean =>
+  isTransferConnection(a) || isTransferConnection(b) || connections["trip"][a] != connections["trip"][b]

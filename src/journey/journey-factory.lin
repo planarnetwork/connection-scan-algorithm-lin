@@ -1,0 +1,194 @@
+// Creates journeys from the connection index created by the connection scan algorithm.
+
+import { length, push, reverse, slice } from "std/array"
+import { filter, for, range, while } from "std/iter"
+import { StopID, StopTime, Time, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { isCall } from "../../lin_modules/gtfs-lin/src/normalise"
+import { ConnectionIndex } from "../csa/connection-scan-algorithm"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { StopIdx, UNKNOWN_STOP, indexOf, nameOf } from "../gtfs/stop-table"
+import { Connection, NO_CONNECTION, isTransferConnection, transferOf } from "./connection"
+import { AnyLeg, Journey, TimetableLeg, Transfer } from "./journey"
+
+// Connections run between stations while a trip's stop times name platforms, so a leg is cut from
+// its trip by asking which station each call is at.
+export type JourneyFactory = { "gtfs": GtfsData }
+
+export val journeyFactory = (gtfs: GtfsData): JourneyFactory => { "gtfs": gtfs }
+
+// Extract a result for each destination in the list: its earliest arrival, in the fewest legs that
+// arrive then.
+export val getJourneys = (factory: JourneyFactory, index: ConnectionIndex, destinations: StopID[]): Journey[] =>
+  val journeys: Journey[] = []
+
+  destinations.for(destination =>
+    val legs = getLegs(factory, index, destination)
+    if legs != null then journeys.push(getJourney(legs))
+  )
+
+  return journeys
+
+// Iterate backwards from the destination to the origin, each label giving the leg that reached it.
+// The label before a leg is the fewest legs its station was reached in, in time for the leg: the
+// label it was taken from, or one reached as soon in fewer legs since.
+val getLegs = (factory: JourneyFactory, index: ConnectionIndex, destination: StopID): AnyLeg[] | Null =>
+  val gtfs = factory["gtfs"]
+  val connections = gtfs["connections"]
+  val transfers = gtfs["transfers"]
+  val interchange = gtfs["interchange"]
+  val levels = index["levels"]
+  val boardingTimes = index["boardingTimes"]
+  val legs: AnyLeg[] = []
+  var station = gtfs["stopTable"].indexOf(destination)
+
+  if station == UNKNOWN_STOP then return null
+
+  var label = getLabel(index, station, boardingTimes[(station + 1) * levels - 1])
+
+  while(() =>
+    val connection = index["connections"][label]
+    if connection == NO_CONNECTION then return false
+
+    legs.push(toLeg(factory, connection, station))
+
+    if isTransferConnection(connection) then
+      val t = transferOf(connection)
+      val setOff = boardingTimes[label] - interchange[station] - transfers["duration"][t]
+
+      station = transfers["origin"][t]
+      label = getLabel(index, station, setOff)
+
+      // walking from an origin is charged the interchange time its label does not have in it
+      if label % levels == 0 && boardingTimes[label] + interchange[station] > setOff then
+        label = getLabel(index, station, setOff, 1)
+    else
+      station = connections["departureStation"][connection]
+      label = getLabel(index, station, connections["departureTime"][connection])
+
+    return true
+  )
+
+  return if length(legs) == 0 then null else reverse(legs)
+
+// The label of the fewest legs the station can be boarded at by the time in
+val getLabel = (index: ConnectionIndex, station: StopIdx, time: Time, fewestLegs: Int32 = 0): Int32 =>
+  val boardingTimes = index["boardingTimes"]
+  var label = station * index["levels"] + fewestLegs
+
+  while(() =>
+    if boardingTimes[label] <= time then return false
+    label = label + 1
+    return true
+  )
+
+  return label
+
+// Convert the connection a trip was boarded from into a TimetableLeg to the station, or a footpath
+// into a Transfer
+val toLeg = (factory: JourneyFactory, connection: Connection, station: StopIdx): AnyLeg =>
+  val gtfs = factory["gtfs"]
+  val connections = gtfs["connections"]
+  val stops = gtfs["stopTable"]
+
+  if isTransferConnection(connection) then
+    return gtfs["transfers"]["transfer"][transferOf(connection)]
+
+  val origin = stops.nameOf(connections["departureStation"][connection])
+  val destination = stops.nameOf(station)
+  val trip = gtfs["trips"][connections["trip"][connection]]
+  val stopTimes = getStopTimes(factory, trip, origin, connections["departureTime"][connection], destination)
+
+  return {
+    "origin": origin,
+    "destination": destination,
+    "trip": trip,
+    "stopTimes": stopTimes ?? []
+  }
+
+// Try to create a new leg from the trip, ensuring the new leg departs the origin no earlier than
+// the given departure time. The stop times are the feed's own, so a leg between two stations still
+// says which platform it uses at each end, but the points the trip only passes are left out.
+val getStopTimes = (factory: JourneyFactory, trip: Trip, origin: StopID, departureTime: Time, destination: StopID): StopTime[] | Null =>
+  val stopTimes = trip["stopTimes"]
+  var start = -1
+  var end = -1
+  var i = 0
+
+  while(() =>
+    if i >= length(stopTimes) then return false
+
+    val c = stopTimes[i]
+
+    if start == -1 then
+      if c["pickUp"] && c["departureTime"] >= departureTime && stationOf(factory, c) == origin then
+        start = i
+      else
+        null
+    else if c["dropOff"] && stationOf(factory, c) == destination then
+      end = i
+      return false
+
+    i = i + 1
+    return true
+  )
+
+  if start == -1 || end == -1 then return null
+
+  return stopTimes.slice(start, end + 1).filter(c => isCall(c))
+
+val stationOf = (factory: JourneyFactory, stopTime: StopTime): StopID =>
+  factory["gtfs"]["stations"][stopTime["stop"]] ?? stopTime["stop"]
+
+val getJourney = (legs: AnyLeg[]): Journey =>
+  {
+    "origin": legs[0]["origin"],
+    "destination": legs[length(legs) - 1]["destination"],
+    "arrivalTime": getArrivalTime(legs),
+    "departureTime": getDepartureTime(legs),
+    "legs": legs
+  }
+
+val getDepartureTime = (legs: AnyLeg[]): Time =>
+  var transferDuration = 0
+  var departureTime = 0
+  var i = 0
+
+  while(() =>
+    if i >= length(legs) then return false
+
+    val leg = legs[i]
+    i = i + 1
+
+    match leg
+      is TimetableLeg =>
+        departureTime = leg["stopTimes"][0]["departureTime"] - transferDuration
+        return false
+      else =>
+        transferDuration = transferDuration + leg["duration"]
+        return true
+  )
+
+  return departureTime
+
+val getArrivalTime = (legs: AnyLeg[]): Time =>
+  var transferDuration = 0
+  var arrivalTime = 0
+  var i = length(legs) - 1
+
+  while(() =>
+    if i < 0 then return false
+
+    val leg = legs[i]
+    i = i - 1
+
+    match leg
+      is TimetableLeg =>
+        val stopTimes = leg["stopTimes"]
+        arrivalTime = stopTimes[length(stopTimes) - 1]["arrivalTime"] + transferDuration
+        return false
+      else =>
+        transferDuration = transferDuration + leg["duration"]
+        return true
+  )
+
+  return arrivalTime

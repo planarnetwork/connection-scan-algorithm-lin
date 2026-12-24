@@ -1,0 +1,66 @@
+// Creates a new ScanResults for a given set of origins and destinations.
+//
+// The maxLegs below one that the original throws for is returned as an Error, so the factory with the
+// default, which cannot fail, is an overload of its own.
+
+import { arrayAllocateFilled, length } from "std/array"
+import { for, range } from "std/iter"
+import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { size } from "../gtfs/stop-table"
+import { Connection, NO_CONNECTION } from "../journey/connection"
+import { OriginDepartureTimes } from "./connection-scan-algorithm"
+import { NOT_CARRIED, NOT_REACHED, ScanResults, scanResults } from "./scan-results"
+
+export val DEFAULT_MAX_LEGS: Int32 = 8
+
+export type ScanResultsFactory = { "gtfs": GtfsData, "maxLegs": Int32, "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
+
+val allocate = (gtfs: GtfsData, maxLegs: Int32): ScanResultsFactory =>
+  val stations = gtfs["stopTable"].size()
+  val trips = length(gtfs["trips"])
+  return {
+    "gtfs": gtfs,
+    "maxLegs": maxLegs,
+    "boardingTimes": arrayAllocateFilled(stations * (maxLegs + 1), 0),
+    "connectionIndex": arrayAllocateFilled(stations * (maxLegs + 1), 0),
+    "tripArrivals": arrayAllocateFilled(trips, 0),
+    "tripBoardings": arrayAllocateFilled(trips, 0),
+    "tripBoardingRanks": arrayAllocateFilled(trips, 0),
+    "lastLabelLegs": arrayAllocateFilled(stations, 0)
+  }
+
+export val scanResultsFactory = (gtfs: GtfsData): ScanResultsFactory => allocate(gtfs, DEFAULT_MAX_LEGS)
+
+// Stations are labelled for each number of legs up to `maxLegs`, the last label holding that many
+// or more. A journey of more legs is still found, and is still the earliest arrival in the fewest
+// legs, but past `maxLegs` a later journey in fewer legs is not kept.
+export val scanResultsFactory = (gtfs: GtfsData, maxLegs: Int32): ScanResultsFactory | Error =>
+  if maxLegs < 1 then
+    return {
+      "type": "error",
+      "message": "A journey has at least one leg, not ${maxLegs}"
+    }
+
+  return allocate(gtfs, maxLegs)
+
+val fill = (values: Int32[], value: Int32): Int32[] =>
+  range(0, length(values)).for(i => values[i] = value)
+  return values
+
+// The labels and trip arrivals are shared between scans rather than allocated for each, so only the
+// results of the scan in progress can still be asked whether a connection is reachable, and the
+// connection index a scan returns is only good until the next scan starts.
+export val create = (factory: ScanResultsFactory, origins: OriginDepartureTimes, destinations: StopID[]): ScanResults =>
+  scanResults(
+    factory["gtfs"],
+    origins,
+    destinations,
+    factory["maxLegs"],
+    fill(factory["boardingTimes"], NOT_REACHED),
+    fill(factory["connectionIndex"], NO_CONNECTION),
+    fill(factory["tripArrivals"], NOT_CARRIED),
+    factory["tripBoardings"],
+    factory["tripBoardingRanks"],
+    factory["lastLabelLegs"]
+  )

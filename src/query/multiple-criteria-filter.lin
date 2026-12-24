@@ -1,0 +1,41 @@
+// Filters journeys based on a number of configurable criteria.
+
+import { length, sort } from "std/array"
+import { every, filter, map, range, some } from "std/iter"
+import { Journey } from "../journey/journey"
+import { JourneyFilter } from "./journey-filter"
+
+// Function that compares two journeys and returns true if the second is better than the first
+export type FilterCriteria = (Journey, Journey) => Boolean
+
+// Returns true if b arrives before or at the same time as a
+export val earliestArrival = (a: Journey, b: Journey): Boolean => b["arrivalTime"] <= a["arrivalTime"]
+
+// Returns true if b has the same or fewer changes than a
+export val leastChanges = (a: Journey, b: Journey): Boolean => length(b["legs"]) <= length(a["legs"])
+
+export val multipleCriteriaFilter = (criteria: FilterCriteria[] = [earliestArrival, leastChanges]): JourneyFilter =>
+  { "apply": (journeys) => apply(journeys, criteria) }
+
+// Sort the journeys and then apply the criteria
+val apply = (journeys: Journey[], criteria: FilterCriteria[]): Journey[] =>
+  val sorted = journeys.sort(byDeparture)
+
+  return range(0, length(sorted))
+    .filter(i => keeps(sorted, i, criteria))
+    .map(i => sorted[i])
+
+// Sort by departure time ascending and arrival time descending as a tie breaker
+val byDeparture = (a: Journey, b: Journey): Int32 =>
+  if a["departureTime"] != b["departureTime"] then
+    a["departureTime"] - b["departureTime"]
+  else if b["arrivalTime"] != a["arrivalTime"] then
+    b["arrivalTime"] - a["arrivalTime"]
+  else
+    length(b["legs"]) - length(a["legs"])
+
+// Keeps the journey as long as there is no subsequent journey that is better in every regard.
+val keeps = (journeys: Journey[], index: Int32, criteria: FilterCriteria[]): Boolean =>
+  val journey = journeys[index]
+
+  return !range(index + 1, length(journeys)).some(j => criteria.every(better => better(journey, journeys[j])))

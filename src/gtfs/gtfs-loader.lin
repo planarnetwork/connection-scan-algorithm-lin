@@ -1,0 +1,144 @@
+// The GTFS feed in the terms the connection scan works in.
+
+import { arrayAllocateFilled, length, push, slice } from "std/array"
+import { for, map, range, while } from "std/iter"
+import { keys } from "std/object"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { StopID, StopIndex, StopTime, Time, Transfer, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { normalise } from "../../lin_modules/gtfs-lin/src/normalise"
+import { ConnectionList, Connections, connectionList, push, sortByArrival } from "./connections"
+import { StopIdx, StopTable, UNKNOWN_STOP, indexOf, intern, size, stopTable } from "./stop-table"
+import { TripCalendar, tripCalendar } from "./trip-calendar"
+
+// The footpaths out of each station. Station `s` owns `[offsets[s], offsets[s + 1])` of the rest,
+// so footpath `t` leaves `origin[t]` for `destination[t]`. `offsets` has the number of stations + 1
+// entries, and `transfer` is the footpath as the feed gave it, which is what a journey returns.
+export type Transfers = { "offsets": Int32[], "origin": StopIdx[], "destination": StopIdx[], "duration": Time[], "transfer": Transfer[] }
+
+// `connections` is every connection between two stations, sorted by arrival time. `interchange` is
+// the interchange time at each station, by index. `stations` maps a feed stop id to the station it
+// belongs to, which is what journeys are planned between.
+export type GtfsData = {
+  "connections": Connections,
+  "transfers": Transfers,
+  "interchange": Time[],
+  "calendar": TripCalendar,
+  "trips": Trip[],
+  "stopTable": StopTable,
+  // the feed's stops, as it gave them, which may identify individual platforms
+  "stops": StopIndex,
+  "stations": { StopID: StopID }
+}
+
+// Puts a feed into the terms the connection scan works in.
+//
+// `normalise` resolves stops to the station they belong to, defines footpaths and interchange times
+// at those stations, picks out the calls a passenger can actually use, and adds a trip for each
+// coupling so that staying on a vehicle that carries on as another service is one trip rather than
+// a change. What is left here is numbering those stations and turning each trip into connections
+// between them, sorted as the scan reads them.
+export val toGtfsData = (feed: GTFSFeed): GtfsData | Error =>
+  val timetable = normalise(feed)
+  if timetable is Error then return timetable
+
+  val trips = timetable["trips"]
+  val calls = timetable["calls"]
+  val stations = timetable["stations"]
+  val stops = stopTable()
+  val connections = connectionList()
+
+  range(0, length(trips)).for(t =>
+    val station = calls[t].map(c => stops.intern(stations[c["stop"]] ?? c["stop"]))
+    addConnections(connections, t, calls[t], station)
+  )
+
+  val sorted = sortByArrival(connections)
+  val transfers = indexTransfersByOrigin(timetable["transfers"], stops)
+
+  return {
+    "connections": sorted,
+    "transfers": transfers,
+    "interchange": indexInterchange(timetable["interchange"], stops),
+    "calendar": tripCalendar(trips),
+    "trips": trips,
+    "stopTable": stops,
+    "stops": feed["stops"],
+    "stations": stations
+  }
+
+// Go through the calls adding connections until at least one pick up and set down point has been
+// passed. A stopping pattern A(p/d) -> B(d) -> C(p/d) would otherwise create A->B but never reach C,
+// so this gives A->B and A->C.
+val addConnections = (connections: ConnectionList, trip: Int32, calls: StopTime[], station: StopIdx[]): Null =>
+  range(0, length(calls) - 1).for(i =>
+    if calls[i]["pickUp"] then
+      var j = i + 1
+
+      while(() =>
+        if j >= length(calls) then return false
+
+        if calls[j]["dropOff"] then
+          // two calls at one station are a stop and a start, not a journey between places
+          if station[i] != station[j] then
+            connections.push(station[i], station[j], calls[i]["departureTime"], calls[j]["arrivalTime"], trip, i, j)
+
+          if calls[j]["pickUp"] then return false
+
+        j = j + 1
+        return true
+      )
+  )
+
+// `normalise` returns footpaths as a flat list, the scan asks for them by origin. Each station's
+// footpaths keep the order the feed gave them in.
+val indexTransfersByOrigin = (transfers: Transfer[], stops: StopTable): Transfers =>
+  transfers.for(transfer =>
+    stops.intern(transfer["origin"])
+    stops.intern(transfer["destination"])
+  )
+
+  val offsets = arrayAllocateFilled(stops.size() + 1, 0)
+
+  transfers.for(transfer =>
+    val slot = stops.indexOf(transfer["origin"]) + 1
+    offsets[slot] = offsets[slot] + 1
+  )
+
+  range(1, stops.size() + 1).for(s => offsets[s] = offsets[s] + offsets[s - 1])
+
+  val next = offsets.slice(0, stops.size())
+  val count = length(transfers)
+  val index: Transfers = {
+    "offsets": offsets,
+    "origin": arrayAllocateFilled(count, 0),
+    "destination": arrayAllocateFilled(count, 0),
+    "duration": arrayAllocateFilled(count, 0),
+    "transfer": transfers.slice(0, count)
+  }
+
+  transfers.for(transfer =>
+    val origin = stops.indexOf(transfer["origin"])
+    val t = next[origin]
+    next[origin] = t + 1
+
+    index["origin"][t] = origin
+    index["destination"][t] = stops.indexOf(transfer["destination"])
+    index["duration"][t] = transfer["duration"]
+    index["transfer"][t] = transfer
+  )
+
+  return index
+
+// The interchange time at each station, by index. A station the feed gave no time for is one a
+// change takes no time at.
+val indexInterchange = (interchange: { StopID: Time }, stops: StopTable): Time[] =>
+  val times = arrayAllocateFilled(stops.size(), 0)
+
+  keys(interchange).for(station =>
+    val index = stops.indexOf(station)
+    val time = interchange[station]
+
+    if index != UNKNOWN_STOP && time != null then times[index] = time
+  )
+
+  return times
