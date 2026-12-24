@@ -12,10 +12,7 @@ export val UNKNOWN_STOP: StopIdx = -1
 // The stations a feed names, numbered in the order they are met.
 export type StopTable = { "codes": StopID[], "indexes": { StopID: StopIdx } }
 
-export val stopTable = (): StopTable =>
-  val codes: StopID[] = []
-  val indexes: { StopID: StopIdx } = {}
-  return { "codes": codes, "indexes": indexes }
+export val stopTable = (): StopTable => { "codes": [], "indexes": {} }
 
 // The index of a station, numbering it if it has not been seen before
 export val intern = (table: StopTable, code: StopID): StopIdx =>

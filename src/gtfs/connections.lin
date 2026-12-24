@@ -1,9 +1,6 @@
 // Every connection in the timetable as parallel arrays.
-//
-// The list of connections grows by pushing onto its arrays, where the original doubles typed arrays
-// of its own.
 
-import { arrayAllocateFilled, length, push } from "std/array"
+import { arrayAllocateFilled, length, max, push } from "std/array"
 import { for, range, while } from "std/iter"
 import { Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { StopIdx } from "./stop-table"
@@ -19,21 +16,14 @@ export type Connections = { "length": Int32, "departureStation": StopIdx[], "arr
 export type ConnectionList = { "departureStation": StopIdx[], "arrivalStation": StopIdx[], "departureTime": Time[], "arrivalTime": Time[], "trip": Int32[], "board": Int32[], "alight": Int32[] }
 
 export val connectionList = (): ConnectionList =>
-  val departureStation: StopIdx[] = []
-  val arrivalStation: StopIdx[] = []
-  val departureTime: Time[] = []
-  val arrivalTime: Time[] = []
-  val trip: Int32[] = []
-  val board: Int32[] = []
-  val alight: Int32[] = []
-  return {
-    "departureStation": departureStation,
-    "arrivalStation": arrivalStation,
-    "departureTime": departureTime,
-    "arrivalTime": arrivalTime,
-    "trip": trip,
-    "board": board,
-    "alight": alight
+  {
+    "departureStation": [],
+    "arrivalStation": [],
+    "departureTime": [],
+    "arrivalTime": [],
+    "trip": [],
+    "board": [],
+    "alight": []
   }
 
 export val push = (list: ConnectionList, departureStation: StopIdx, arrivalStation: StopIdx, departureTime: Time, arrivalTime: Time, trip: Int32, board: Int32, alight: Int32): Null =>
@@ -51,13 +41,7 @@ export val push = (list: ConnectionList, departureStation: StopIdx, arrivalStati
 export val sortByArrival = (list: ConnectionList): Connections =>
   val arrivalTime = list["arrivalTime"]
   val count = length(arrivalTime)
-  var latest: Time = 0
-
-  range(0, count).for(c =>
-    if arrivalTime[c] > latest then latest = arrivalTime[c]
-  )
-
-  val position = arrayAllocateFilled(latest + 2, 0)
+  val position = arrayAllocateFilled(max([0, ...arrivalTime]) + 2, 0)
 
   range(0, count).for(c =>
     val slot = arrivalTime[c] + 1

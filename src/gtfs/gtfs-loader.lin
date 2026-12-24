@@ -2,7 +2,7 @@
 
 import { arrayAllocateFilled, length, push, slice } from "std/array"
 import { for, map, range, while } from "std/iter"
-import { keys } from "std/object"
+import { entries } from "std/object"
 import { GTFSFeed, loadGTFS } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
 import { StopID, StopIndex, StopTime, Time, Transfer, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { normalise } from "../../lin_modules/gtfs-lin/src/normalise"
@@ -30,10 +30,7 @@ export type GtfsData = {
   "stations": { StopID: StopID }
 }
 
-val toData = (feed: GTFSFeed | Error): GtfsData | Error =>
-  match feed
-    is Error => feed
-    else => toGtfsData(feed)
+val toData = (feed: GTFSFeed | Error): GtfsData | Error => if feed is Error then feed else toGtfsData(feed)
 
 // Returns connections, transfers and interchange times from the GTFS zip at a path.
 export val loadGtfs = (path: String): GtfsData | Error => toData(loadGTFS(path))
@@ -61,16 +58,15 @@ export val toGtfsData = (feed: GTFSFeed): GtfsData | Error =>
   val stops = stopTable()
   val connections = connectionList()
 
-  range(0, length(trips)).for(t =>
-    val station = calls[t].map(c => stops.intern(stations[c["stop"]] ?? c["stop"]))
-    addConnections(connections, t, calls[t], station)
+  calls.for((tripCalls, t) =>
+    val station = tripCalls.map(c => stops.intern(stations[c["stop"]] ?? c["stop"]))
+    addConnections(connections, t, tripCalls, station)
   )
 
-  val sorted = sortByArrival(connections)
   val transfers = indexTransfersByOrigin(timetable["transfers"], stops)
 
   return {
-    "connections": sorted,
+    "connections": sortByArrival(connections),
     "transfers": transfers,
     "interchange": indexInterchange(timetable["interchange"], stops),
     "calendar": tripCalendar(trips),
@@ -148,11 +144,12 @@ val indexTransfersByOrigin = (transfers: Transfer[], stops: StopTable): Transfer
 val indexInterchange = (interchange: { StopID: Time }, stops: StopTable): Time[] =>
   val times = arrayAllocateFilled(stops.size(), 0)
 
-  keys(interchange).for(station =>
-    val index = stops.indexOf(station)
-    val time = interchange[station]
+  interchange
+    .entries()
+    .for(([station, time]) =>
+      val index = stops.indexOf(station)
 
-    if index != UNKNOWN_STOP && time != null then times[index] = time
-  )
+      if index != UNKNOWN_STOP then times[index] = time
+    )
 
   return times
