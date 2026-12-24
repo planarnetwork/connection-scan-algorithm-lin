@@ -16,13 +16,6 @@ Additional features not in the paper implementation:
  - Journeys are planned between stations, and the platforms are retained for display
  - A vehicle that carries on as another service is planned as one trip rather than a change
 
-## Status
-
-There is no release yet. The specs and programs that load a feed do not link with the current Lin
-compiler: `src/gtfs/connections.lin` exports a `push` and imports `std/array`'s `push`, and the
-compiler does not emit an export whose name is also imported. `lin check` passes. The results and
-timings below were measured with that one import renamed (`push as append`), which is not committed.
-
 ## Usage
 
 It will work with any well formed GTFS data set.
@@ -132,8 +125,7 @@ provisional.
 | 72 queries | 141 ms | 220 ms |
 | Peak memory | 470 to 488 MB | 674 to 738 MB |
 
-The Lin program was linked with the system linker (`LIN_LINKER=system`), as a program linked with the
-toolchain Lin ships is given no command line arguments.
+The Lin program was linked with the system linker (`LIN_LINKER=system`).
 
 ## Contributing
 
