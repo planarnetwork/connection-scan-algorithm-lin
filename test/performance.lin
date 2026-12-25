@@ -56,6 +56,8 @@ val run = (gtfs: GtfsData, date: Date): Null =>
 
   print("planning: ${millis(planning)}ms")
   print("Num journeys: ${numResults}")
+  // What was timed reads these, so it is still held when the time is taken.
+  print("${length(gtfs["trips"])} trips, ${length(query["filters"])} filters")
   print("Memory usage: ${peakMemory()}")
 
 val arguments = args()
@@ -77,6 +79,7 @@ match read
     val gtfs = toGtfsData(read)
 
     print("pre-processing: ${millis(preparing)}ms")
+    print("${length(read["trips"])} trips read")
 
     match gtfs
       is Error => print(gtfs["message"])

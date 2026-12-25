@@ -37,6 +37,8 @@ val run = (gtfs: GtfsData, rounds: Int32): Null =>
   )
 
   print("queries: ${elapsed(started)}ms, ${found} journeys")
+  // What was timed reads these, so it is still held when the time is taken.
+  print("${length(gtfs["trips"])} trips, ${length(query["filters"])} filters")
 
 val arguments = args()
 val rounds = if length(arguments) > 1 then parseInt32(arguments[1]) else 1
