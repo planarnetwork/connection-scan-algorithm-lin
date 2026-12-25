@@ -43,13 +43,18 @@ export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, 
   var c = firstArrivingAt(connections, min([NOT_REACHED, ...values(origins)]))
 
   while(() =>
-    if c >= connections["length"] || results.isFinished(c) then return false
+    if c >= connections["length"] then return false
 
-    if running[connections["trip"][c]] == 1u8 && results.isReachable(c) && results.isBetter(c) then
-      val legs = results.setConnection(c)
+    if running[connections["trip"][c]] == 1u8 then
+      // arrival times never fall, so it is enough to ask this of the connections that run
+      if results.isFinished(c) then
+        return false
 
-      if legs != 0 then
-        scanTransfers(csa, results, connections["arrivalStation"][c], legs)
+      if results.isReachable(c) && results.isBetter(c) then
+        val legs = results.setConnection(c)
+
+        if legs != 0 then
+          scanTransfers(csa, results, connections["arrivalStation"][c], legs)
 
     c = c + 1
     return true

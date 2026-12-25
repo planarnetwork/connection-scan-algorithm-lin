@@ -1,7 +1,7 @@
 // Every connection in the timetable as parallel arrays.
 
-import { arrayAllocateFilled, length, max, push } from "std/array"
-import { for, range, while } from "std/iter"
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, range, reduce, while } from "std/iter"
 import { Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { StopIdx } from "./stop-table"
 
@@ -41,7 +41,8 @@ export val push = (list: ConnectionList, departureStation: StopIdx, arrivalStati
 export val sortByArrival = (list: ConnectionList): Connections =>
   val arrivalTime = list["arrivalTime"]
   val count = length(arrivalTime)
-  val position = arrayAllocateFilled(max([0, ...arrivalTime]) + 2, 0)
+  val latest = arrivalTime.reduce(0, (highest, time) => if time > highest then time else highest)
+  val position = arrayAllocateFilled(latest + 2, 0)
 
   range(0, count).for(c =>
     val slot = arrivalTime[c] + 1
