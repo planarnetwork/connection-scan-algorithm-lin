@@ -115,15 +115,17 @@ same place.
 
 The GB rail feed of 17 December 2026 (192 MB unpacked, 2,840 stations, 245,641 trips, 2,340,423
 connections), the 24 queries of `test/performance.lin` run three times. Best of eleven runs on a
-Threadripper 9980X (64 cores) that other work was loading (load average 45 to 60), so the figures are
-provisional.
+Threadripper 9980X (64 cores) that other work was loading (load average 29 to 41), so the figures are
+provisional. The Lin is Lin after 2.1.0. Each time covers only its own step, the query time includes
+printing one line per query, and the data is still held when the time is taken, so releasing it is
+not counted.
 
 | | Lin | TypeScript (Node 26.15.1) |
 |---|---|---|
-| Load the feed | 994 ms | 2,555 ms |
-| `toGtfsData` | 144 ms | 346 ms |
-| 72 queries | 141 ms | 220 ms |
-| Peak memory | 470 to 488 MB | 674 to 738 MB |
+| Load the feed | 970 ms | 2,551 ms |
+| `toGtfsData` | 145 ms | 334 ms |
+| 72 queries | 133 ms | 210 ms |
+| Peak memory | 481 to 488 MB | 711 to 753 MB |
 
 The Lin program was linked with the system linker (`LIN_LINKER=system`).
 
