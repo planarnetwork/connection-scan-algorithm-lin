@@ -58,8 +58,17 @@ export val toGtfsData = (feed: GTFSFeed): GtfsData | Error =>
   val stops = stopTable()
   val connections = connectionList()
 
+  // the station of each stop already met, so that a call asks one map rather than two
+  val stationIndexes: { StopID: StopIdx } = {}
+  val stationOf = (stop: StopID): StopIdx =>
+    val known = stationIndexes[stop]
+    if known != null then return known
+    val index = stops.intern(stations[stop] ?? stop)
+    stationIndexes[stop] = index
+    return index
+
   calls.for((tripCalls, t) =>
-    val station = tripCalls.map(c => stops.intern(stations[c["stop"]] ?? c["stop"]))
+    val station = tripCalls.map(c => stationOf(c["stop"]))
     addConnections(connections, t, tripCalls, station)
   )
 
