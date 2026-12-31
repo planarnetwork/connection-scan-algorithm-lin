@@ -9,17 +9,18 @@ The queries are the 24 of `test/performance.ts` in raptor and connection-scan-al
 each of NRW, EDB, PNZ and BHM to every station in the feed. Each is asked on 12, 16 and 17 January
 2027 at 05:00, 10:00, 17:30 and 23:00, with and without the multiple criteria filter.
 
+The original has to plan a group of stations as one place. 3.1.0 does not, so use a build of its
+repository that does.
+
 ```
-npm install connection-scan-algorithm@3.1.0
-node dump.mjs node_modules/connection-scan-algorithm/dist/esm/index.js gtfs.zip > original.txt
+node dump.mjs ../../../connection-scan-algorithm/dist/esm/index.js gtfs.zip > original.txt
 lin build dump.lin -o dump && ./dump gtfs.zip > port.txt
 cmp original.txt port.txt
 ```
 
 `performance.mjs` times the original as `../performance.lin` times the port.
 
-Result over the GB rail feed of 17 December 2026: the two files are identical, 371,008 lines holding
-336 queries and 85,356 journeys with 244,008 train legs and 40,959 footpaths.
+Result over the GB rail feed: the two files are identical, 2,409 lines holding 336 queries and 552 journeys with 990 train legs and 182 footpaths.
 
 Before a release
 ----------------

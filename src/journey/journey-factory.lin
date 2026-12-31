@@ -16,8 +16,8 @@ export type JourneyFactory = { "gtfs": GtfsData }
 
 export val journeyFactory = (gtfs: GtfsData): JourneyFactory => { "gtfs": gtfs }
 
-// Extract a result for each destination in the list: its earliest arrival, in the fewest legs that
-// arrive then.
+// Extract a result for each destination in the list that the scan reached: its earliest arrival, in
+// the fewest legs that arrive then, as far as the scan got before it stopped.
 export val getJourneys = (factory: JourneyFactory, index: ConnectionIndex, destinations: StopID[]): Journey[] =>
   destinations
     .map(destination => getLegs(factory, index, destination))
@@ -53,10 +53,6 @@ val getLegs = (factory: JourneyFactory, index: ConnectionIndex, destination: Sto
 
       station = transfers["origin"][t]
       label = getLabel(index, station, setOff)
-
-      // walking from an origin is charged the interchange time its label does not have in it
-      if label % levels == 0 && boardingTimes[label] + interchange[station] > setOff then
-        label = getLabel(index, station, setOff, 1)
     else
       station = connections["departureStation"][connection]
       label = getLabel(index, station, connections["departureTime"][connection])
@@ -67,9 +63,9 @@ val getLegs = (factory: JourneyFactory, index: ConnectionIndex, destination: Sto
   return if length(legs) == 0 then null else reverse(legs)
 
 // The label of the fewest legs the station can be boarded at by the time in
-val getLabel = (index: ConnectionIndex, station: StopIdx, time: Time, fewestLegs: Int32 = 0): Int32 =>
+val getLabel = (index: ConnectionIndex, station: StopIdx, time: Time): Int32 =>
   val boardingTimes = index["boardingTimes"]
-  var label = station * index["levels"] + fewestLegs
+  var label = station * index["levels"]
 
   while(() =>
     if boardingTimes[label] <= time then return false

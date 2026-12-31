@@ -643,9 +643,7 @@ run(suite("ConnectionScanAlgorithm", [
     return [expect(legsOf(journey)).toBe(["walk:A-B", "1:B-C"])]
   ),
 
-  // B sets off at 1001 and A at 1009, with ten minutes to change at A. Walking from B reaches A at
-  // 1006, so walking on from A can start at 1016 rather than 1019, in time for the train from E.
-  test("walks on through an origin reached from another before its interchange time is up", () =>
+  test("does not walk from one origin to another", () =>
     val gtfs = gtfsOf({
       ...emptyFeed,
       "trips": [trip("1", [st("E", 1020), st("F", 1100)])],
@@ -657,8 +655,7 @@ run(suite("ConnectionScanAlgorithm", [
     })
     val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
     val index = csa.scan({ "A": 1009, "B": 1001 }, ["F"], 20260908, 2)
-    val journey = journeyFactory(gtfs).getJourneys(index, ["F"])[0]
 
-    return [expect(legsOf(journey)).toBe(["walk:B-A", "walk:A-E", "1:E-F"])]
+    return [expect(length(journeyFactory(gtfs).getJourneys(index, ["F"]))).toBe(0)]
   )
 ]))

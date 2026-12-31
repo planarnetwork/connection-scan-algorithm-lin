@@ -34,6 +34,10 @@ export val connectionScanAlgorithm = (gtfs: GtfsData, resultsFactory: ScanResult
   { "gtfs": gtfs, "resultsFactory": resultsFactory }
 
 // Return an index of how each station was reached soonest in each number of legs.
+//
+// The scan stops as soon as the soonest any of the destinations can be reached is known, so only the
+// earliest of the destinations' journeys can be relied on: another may not be the soonest to its
+// station, or be missing.
 export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, destinations: StopID[], date: DateNumber, dow: DayOfWeek): ConnectionIndex =>
   val connections = csa["gtfs"]["connections"]
   val results = csa["resultsFactory"].create(origins, destinations)

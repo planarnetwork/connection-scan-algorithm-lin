@@ -3,12 +3,13 @@
 // The date is a std/datetime Date, which has no time of day or time zone for the date number and the
 // day of week to disagree about.
 
+import { contains, length, sort, unique } from "std/array"
 import { Date } from "std/datetime"
-import { for, map, reduce } from "std/iter"
+import { filter, for, map, reduce, take } from "std/iter"
 import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { getDateNumber, getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
 import { ConnectionScanAlgorithm, OriginDepartureTimes, scan } from "../csa/connection-scan-algorithm"
-import { Journey } from "../journey/journey"
+import { AnyLeg, Journey, TimetableLeg, isTransfer } from "../journey/journey"
 import { JourneyFactory, getJourneys } from "../journey/journey-factory"
 import { JourneyFilter } from "./journey-filter"
 
@@ -21,15 +22,65 @@ export val departAfterQuery = (csa: ConnectionScanAlgorithm, resultsFactory: Jou
     "filters": filters
   }
 
-// Plan a journey between the origin and destination set of stations on the given date and time
+// Plan a journey from any of the origins to any of the destinations on the given date and time: the
+// one arriving soonest, in the fewest legs. Of those equal on both it is the one departing latest,
+// then the one walking least. The order the stations are given in makes no difference.
+//
+// A journey does not walk from one origin to start at another, and ends at the first destination it
+// reaches. A station in both lists is not a destination.
 export val plan = (query: DepartAfterQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time): Journey[] =>
+  // in an order of their own, so that which of two equal journeys is found does not depend on the
+  // order the caller listed the stations in
+  val ends = destinations
+    .unique()
+    .filter(destination => !origins.contains(destination))
+    .sort(byCode)
+
+  if length(origins) == 0 || length(ends) == 0 then return []
+
   val originTimes: OriginDepartureTimes = {}
 
-  origins.for(origin => originTimes[origin] = time)
+  origins.sort(byCode).for(origin => originTimes[origin] = time)
 
   val dateNumber = getDateNumber(date)
-  val results = query["csa"].scan(originTimes, destinations, dateNumber, getDayOfWeek(dateNumber))
-  val journeys = query["resultsFactory"].getJourneys(results, destinations)
+  val results = query["csa"].scan(originTimes, ends, dateNumber, getDayOfWeek(dateNumber))
+  val journeys = getBest(query["resultsFactory"].getJourneys(results, ends), time)
 
   // apply each filter to the results
-  return query["filters"].reduce(journeys, (rs, filter) => filter["apply"](rs))
+  return query["filters"].reduce(journeys, (rs, journeyFilter) => journeyFilter["apply"](rs))
+
+val byCode = (a: StopID, b: StopID): Int32 =>
+  if a < b then -1 else if a > b then 1 else 0
+
+// The best of the journeys to each destination, or none if no destination was reached
+val getBest = (journeys: Journey[], departAfter: Time): Journey[] =>
+  journeys
+    .map(journey =>
+      {
+        "journey": journey,
+        "arrival": getArrival(journey["legs"], departAfter)
+      }
+    )
+    .sort((a, b) =>
+      if a["arrival"] != b["arrival"] then
+        a["arrival"] - b["arrival"]
+      else if length(a["journey"]["legs"]) != length(b["journey"]["legs"]) then
+        length(a["journey"]["legs"]) - length(b["journey"]["legs"])
+      else if a["journey"]["departureTime"] != b["journey"]["departureTime"] then
+        b["journey"]["departureTime"] - a["journey"]["departureTime"]
+      else
+        countWalks(a["journey"]) - countWalks(b["journey"])
+    )
+    .take(1)
+    .map(ranked => ranked["journey"])
+
+// When the last train arrives, plus the walks after it. A journey made only of walks has no times of
+// its own, so it sets off when the query does.
+val getArrival = (legs: AnyLeg[], departAfter: Time): Time =>
+  legs.reduce(departAfter, (time, leg) =>
+    match leg
+      is TimetableLeg => leg["stopTimes"][length(leg["stopTimes"]) - 1]["arrivalTime"]
+      else => time + leg["duration"]
+  )
+
+val countWalks = (journey: Journey): Int32 => length(journey["legs"].filter(isTransfer))
