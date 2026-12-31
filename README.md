@@ -8,7 +8,7 @@ Implementation of the [Connection Scan Algorithm](https://arxiv.org/pdf/1703.059
 Additional features not in the paper implementation:
  - Various [fixes](https://ljn.io/posts/CSA-workarounds) in order to improve the quality of results.
  - Calendars are checked to ensure services are running on the specified day
- - The origin and destination may be a set of stations
+ - The origin and destination may be a set of stations, searched as one query for the best journey between them
  - Interchange time at each station is applied
  - Pickup / set down marker of stop times are obeyed
  - Multi-criteria journey filtering
@@ -51,6 +51,28 @@ match gtfs
 `src/index.lin` exports the same names from one place, apart from `loadGtfs` and
 `scanResultsFactory`, which are overloaded and cannot be re-exported.
 
+### Group stations
+
+`plan` takes a list of origins and a list of destinations and returns one journey: of those from any
+origin to any destination, the one arriving soonest, in the fewest legs.
+
+This differs from [raptor-lin](https://github.com/planarnetwork/raptor-lin), which returns a list
+for a group: as well as the soonest arrival it keeps each journey of fewer legs that arrives later.
+To have a journey to each destination, plan once per destination and join the results.
+
+- A journey does not walk from one origin to start at another, or finish by walking from one
+  destination to another. It may walk to or from a station in neither list.
+- A train that calls at several origins is boarded at the last of them, and a journey ends at the
+  first destination it reaches.
+- Of journeys arriving together in as many legs, the one departing later is returned where the scan
+  found both, then the one walking least. The order of the lists makes no difference.
+- A station in both lists is not a destination. With no origins or destinations left there is no
+  journey.
+
+A journey that ends on foot is compared with the interchange time of the station it walks from
+added to it, so a train arriving later can be preferred to it: usually by a few minutes, by 20 or so where
+several footpaths follow each other.
+
 ### How a scan reads the timetable
 
 The algorithm is the paper's: connections sorted by arrival, read in order, each one taken if it can
@@ -61,13 +83,13 @@ times rather than as a record each. `ScanResults` keeps a label for each station
 the soonest the station is reached in at most that many legs, and the connection achieving it. They
 are held in arrays indexed by station and legs, and a connection or footpath is its index, so every
 question the scan asks is a few array reads. A scan starts at the first connection arriving after the
-departure time and stops once every destination has been reached before the connection it is on
+departure time and stops once a destination has been reached before the connection it is on
 arrives, and whether each trip runs is worked out once per date rather than asked of every connection.
 
 A label per number of legs is what finds the journey with the fewest changes. An arrival a few minutes
 later in fewer legs can still make the same onward train, so a station keeps it alongside the sooner
 arrival, and a train is boarded from the fewest legs that are in time for it. The journey factory
-returns each destination's earliest arrival, in the fewest legs that arrive then. The labels go up to
+returns a destination's earliest arrival, in the fewest legs that arrive then. The labels go up to
 `maxLegs`, 8 unless `scanResultsFactory` is given another. The last holds that many legs or more and
 keeps how many, so a longer journey is still found in the fewest legs that arrive as soon, but past
 `maxLegs` a later arrival in fewer legs is not kept.
@@ -113,7 +135,7 @@ same place.
 
 ## Performance
 
-The GB rail feed of 17 December 2026 (192 MB unpacked, 2,840 stations, 245,641 trips, 2,340,423
+Version 0.2.1 on the GB rail feed of 17 December 2026 (192 MB unpacked, 2,840 stations, 245,641 trips, 2,340,423
 connections), the 24 queries of `test/performance.lin` run three times. Best of eleven runs on a
 Threadripper 9980X (64 cores) that other work was loading (load average 29 to 41), so the figures are
 provisional. The Lin is Lin after 2.1.0. Each time covers only its own step, the query time includes

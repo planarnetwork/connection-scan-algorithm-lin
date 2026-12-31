@@ -5,7 +5,7 @@ import { newService } from "../../lin_modules/gtfs-lin/src/service"
 import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
 import { Journey } from "../journey/journey"
 import { DepartAfterQuery, plan } from "./depart-after-query"
-import { TUESDAY, allDays, emptyFeed, gtfsOf, platforms, queryOver, st, trip } from "../../test/unit/util"
+import { TUESDAY, allDays, byOrigin, emptyFeed, gtfsOf, platforms, queryOver, st, trip, walk } from "../../test/unit/util"
 
 val queryFor = (feed: GTFSFeed): DepartAfterQuery => queryOver(gtfsOf({ ...feed, "stops": platforms }))
 
@@ -30,6 +30,21 @@ val coupling = {
   "fromStop": "DIS2",
   "toStop": "DIS1"
 }
+
+val early = trip("early", [
+  st("A", 1000),
+  st("C", 1200)
+])
+val first = trip("first", [
+  st("A", 1000),
+  st("B", 1010)
+])
+val second = trip("second", [
+  st("B", 1020),
+  st("D", 1050)
+])
+
+val destinationsOf = (journeys: Journey[]): String[] => journeys.map(journey => journey["destination"])
 
 // A query over a single trip running on the given date alone.
 val runningOnly = (date: Int32): DepartAfterQuery =>
@@ -155,6 +170,75 @@ run(suite("DepartAfterQuery", [
       expect(length(journeys)).toBe(1),
       expect(tripsOf(journeys[0])).toBe(["late_after"]),
       expect(journeys[0]["arrivalTime"]).toBe(86400 + 4200)
+    ]
+  ),
+
+  test("returns one journey to whichever destination is reached soonest", () =>
+    val journeys = queryFor({ ...emptyFeed, "trips": [early, first, second] }).plan(["A"], ["C", "D"], TUESDAY, 900)
+
+    return [expect(journeys.map(tripsOf)).toBe([["first", "second"]])]
+  ),
+
+  test("returns the destination reached in the fewest legs of those reached together", () =>
+    val direct = trip("direct", [
+      st("A", 1000),
+      st("C", 1050)
+    ])
+    val journeys = queryFor({ ...emptyFeed, "trips": [direct, first, second] }).plan(["A"], ["D", "C"], TUESDAY, 900)
+
+    return [expect(destinationsOf(journeys)).toBe(["C"])]
+  ),
+
+  test("does not walk from one destination to another", () =>
+    val journeys = queryFor({
+      ...emptyFeed,
+      "trips": [first],
+      "transfers": byOrigin([walk("B", "C", 1)])
+    }).plan(["A"], ["C", "B"], TUESDAY, 900)
+
+    return [expect(destinationsOf(journeys)).toBe(["B"])]
+  ),
+
+  test("boards at the last origin a train calls at and alights at the first destination", () =>
+    val through = trip("through", [
+      st("A", 1000),
+      st("B", 1010),
+      st("C", 1030),
+      st("D", 1040)
+    ])
+    val journey = queryFor({ ...emptyFeed, "trips": [through] }).plan(["A", "B"], ["D", "C"], TUESDAY, 900)[0]
+
+    return [expect([journey["origin"], journey["destination"]]).toBe(["B", "C"])]
+  ),
+
+  test("returns the same journey whatever order the stations are listed in", () =>
+    val query = queryFor({
+      ...emptyFeed,
+      "trips": [
+        trip("north", [
+          st("A", 1000),
+          st("C", 1100)
+        ]),
+        trip("south", [
+          st("B", 1000),
+          st("D", 1100)
+        ])
+      ]
+    })
+
+    return [
+      expect(query.plan(["B", "A"], ["D", "C"], TUESDAY, 900)).toBe(query.plan(["A", "B"], ["C", "D"], TUESDAY, 900)),
+      expect(length(query.plan(["A", "B"], ["C", "D"], TUESDAY, 900))).toBe(1)
+    ]
+  ),
+
+  test("does not take a station that is also an origin as a destination", () =>
+    val query = queryFor({ ...emptyFeed, "trips": [first] })
+
+    return [
+      expect(destinationsOf(query.plan(["A"], ["A", "B"], TUESDAY, 900))).toBe(["B"]),
+      expect(length(query.plan(["A"], ["A"], TUESDAY, 900))).toBe(0),
+      expect(length(query.plan([], ["B"], TUESDAY, 900))).toBe(0)
     ]
   ),
 

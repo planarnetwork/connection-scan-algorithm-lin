@@ -1,7 +1,7 @@
 // How each station has been reached as the connections are being scanned.
 
 import { arrayAllocateFilled, length, push } from "std/array"
-import { filter, for, map, reduce, while } from "std/iter"
+import { filter, for, map, while } from "std/iter"
 import { entries } from "std/object"
 import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { Connections } from "../gtfs/connections"
@@ -36,12 +36,15 @@ val NOT_BOARDABLE: Int32 = 0
 // again from a call it carried the passenger to still takes a leg more than staying aboard.
 //
 // An origin's departure time is only its label of no legs. A train can be boarded there at that time,
-// but walking out of it is charged the interchange time, so the origin may still be reached some other
-// way in time to walk on sooner, and its other labels are left for that.
+// but walking out of it is charged the interchange time. A journey does not walk from one origin to
+// start at another, so no footpath leads to an origin.
+//
+// `soonestArrival` is the soonest any destination is reached, which is when the scan can stop. It is
+// in an array so that lowering it writes no field of the record the scan is reading.
 //
 // Stations are held by index, and connections and footpaths by their index into the feed's, so
 // every question the scan asks of this is a few array reads.
-export type ScanResults = { "connections": Connections, "transfers": Transfers, "interchange": Time[], "levels": Int32, "maxLegs": Int32, "origins": StopIdx[], "destinations": StopIdx[], "isDestination": UInt8[], "latestDestinationArrival": Time, "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
+export type ScanResults = { "connections": Connections, "transfers": Transfers, "interchange": Time[], "levels": Int32, "maxLegs": Int32, "origins": StopIdx[], "isOrigin": UInt8[], "isDestination": UInt8[], "soonestArrival": Time[], "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
 
 // What the scans of one factory share
 export type ScanArrays = { "gtfs": GtfsData, "maxLegs": Int32, "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
@@ -56,6 +59,7 @@ export val scanResults = (arrays: ScanArrays, origins: OriginDepartureTimes, des
   val gtfs = arrays["gtfs"]
   val levels = arrays["maxLegs"] + 1
   val originStations: StopIdx[] = []
+  val isOrigin: UInt8[] = arrayAllocateFilled(gtfs["interchange"].length(), 0u8)
   val isDestination: UInt8[] = arrayAllocateFilled(gtfs["interchange"].length(), 0u8)
 
   origins
@@ -65,26 +69,30 @@ export val scanResults = (arrays: ScanArrays, origins: OriginDepartureTimes, des
 
       if origin != UNKNOWN_STOP then
         originStations.push(origin)
+        isOrigin[origin] = 1u8
         arrays["boardingTimes"][origin * levels] = departureTime
     )
 
-  // a destination the feed does not have is one nothing can be waited for at
+  // an origin is already where it is, and a destination the feed does not have cannot be reached.
+  // With no destination left there is nothing to scan for.
   val destinationStations = destinations
     .map(code => gtfs["stopTable"].indexOf(code))
-    .filter(destination => destination != UNKNOWN_STOP)
+    .filter(destination => destination != UNKNOWN_STOP && isOrigin[destination] == 0u8)
 
   destinationStations.for(destination => isDestination[destination] = 1u8)
 
-  val results: ScanResults = {
+  val soonestArrival: Time = if destinationStations.length() == 0 then -1 else NOT_REACHED
+
+  return {
     "connections": gtfs["connections"],
     "transfers": gtfs["transfers"],
     "interchange": gtfs["interchange"],
     "levels": levels,
     "maxLegs": arrays["maxLegs"],
     "origins": originStations,
-    "destinations": destinationStations,
+    "isOrigin": isOrigin,
     "isDestination": isDestination,
-    "latestDestinationArrival": 0,
+    "soonestArrival": [soonestArrival],
     "boardingTimes": arrays["boardingTimes"],
     "connectionIndex": arrays["connectionIndex"],
     "tripArrivals": arrays["tripArrivals"],
@@ -92,10 +100,6 @@ export val scanResults = (arrays: ScanArrays, origins: OriginDepartureTimes, des
     "tripBoardingRanks": arrays["tripBoardingRanks"],
     "lastLabelLegs": arrays["lastLabelLegs"]
   }
-
-  results["latestDestinationArrival"] = getLatestDestinationArrival(results)
-
-  return results
 
 // Once a trip has carried the passenger to a call, they are still aboard for any of its
 // connections from there on. Boarding it is not the same: a trip only picking up at a later call
@@ -238,11 +242,18 @@ val reach = (results: ScanResults, station: StopIdx, legs: Int32, boardingTime: 
   if label == end then results["lastLabelLegs"][station] = legs
 
   if results["isDestination"][station] == 1u8 then
-    results["latestDestinationArrival"] = getLatestDestinationArrival(results)
+    val arrival = boardingTime - results["interchange"][station]
+
+    if arrival < results["soonestArrival"][0] then
+      results["soonestArrival"][0] = arrival
 
 // The footpath, walked from the station reached in the legs, reaches its destination sooner than in
-// as many legs before, or at the same time in fewer legs than the last label
+// as many legs before, or at the same time in fewer legs than the last label. One to an origin is
+// never taken.
 export val isTransferBetter = (results: ScanResults, t: Int32, legs: Int32): Boolean =>
+  if results["isOrigin"][results["transfers"]["destination"][t]] == 1u8 then
+    return false
+
   val boardingTime = getTransferBoardingTime(results, t, legs)
   val label = getTransferLabel(results, t, legs)
   val current = results["boardingTimes"][label]
@@ -281,22 +292,6 @@ val getTransferBoardingTime = (results: ScanResults, t: Int32, legs: Int32): Tim
 
   return setOff + results["transfers"]["duration"][t] + results["interchange"][results["transfers"]["destination"][t]]
 
-val getLatestDestinationArrival = (results: ScanResults): Time =>
-  val none: Time = if results["destinations"].length() == 0 then -1 else 0
-
-  return results["destinations"].reduce(none, (latest, destination) =>
-    val row = destination * results["levels"]
-    val boardingTime = results["boardingTimes"][row + results["maxLegs"]]
-    val arrival = if boardingTime == NOT_REACHED then
-      NOT_REACHED
-    else
-      boardingTime - results["interchange"][destination]
-    val atOrigin = results["boardingTimes"][row]
-    val soonest = if arrival < atOrigin then arrival else atOrigin
-
-    return if soonest > latest then soonest else latest
-  )
-
 export val getOrigins = (results: ScanResults): StopIdx[] => results["origins"]
 
 export val getConnectionIndex = (results: ScanResults): ConnectionIndex =>
@@ -306,7 +301,7 @@ export val getConnectionIndex = (results: ScanResults): ConnectionIndex =>
     "connections": results["connectionIndex"]
   }
 
-// Every destination has been reached before the connection arrives, so neither it nor any after
-// it can arrive sooner, or at the same time on a trip the passenger is aboard or in fewer legs.
+// A destination has been reached before the connection arrives, so neither it nor any after it can
+// reach one sooner, or at the same time on a trip the passenger is aboard or in fewer legs.
 export val isFinished = (results: ScanResults, c: Connection): Boolean =>
-  results["connections"]["arrivalTime"][c] > results["latestDestinationArrival"]
+  results["connections"]["arrivalTime"][c] > results["soonestArrival"][0]
