@@ -135,19 +135,19 @@ same place.
 
 ## Performance
 
-Version 0.2.1 on the GB rail feed of 17 December 2026 (192 MB unpacked, 2,840 stations, 245,641 trips, 2,340,423
-connections), the 24 queries of `test/performance.lin` run three times. Best of eleven runs on a
-Threadripper 9980X (64 cores) that other work was loading (load average 29 to 41), so the figures are
-provisional. The Lin is Lin after 2.1.0. Each time covers only its own step, the query time includes
-printing one line per query, and the data is still held when the time is taken, so releasing it is
-not counted.
+Version 0.3.0 against [connection-scan-algorithm](https://github.com/planarnetwork/connection-scan-algorithm)
+at commit 8974e77, on the GB rail feed built on 30 December 2026, planning 12 January 2027: the 24 queries
+of `test/performance.lin` run three times. Both return 72 journeys. Median of seven runs of each, taken in
+turn on 31 December 2026 on an AMD Ryzen Threadripper 9980X (64 cores) with Linux 7.0, at a load below 6.
+Each time covers only its own step, the query time includes printing one line per query, and the data is
+still held when the time is taken, so releasing it is not counted.
 
-| | Lin | TypeScript (Node 26.15.1) |
+| | Lin 2.3.1 | TypeScript (Node 26.15.1) |
 |---|---|---|
-| Load the feed | 970 ms | 2,551 ms |
-| `toGtfsData` | 145 ms | 334 ms |
-| 72 queries | 133 ms | 210 ms |
-| Peak memory | 481 to 488 MB | 711 to 753 MB |
+| Load the feed | 989 ms | 3,477 ms |
+| `toGtfsData` | 178 ms | 423 ms |
+| 72 queries | 129 ms | 213 ms |
+| Peak memory | 642 MB | 911 MB |
 
 The Lin program was linked with the system linker (`LIN_LINKER=system`).
 
