@@ -9,8 +9,8 @@ The queries are the 24 of `test/performance.ts` in raptor and connection-scan-al
 each of NRW, EDB, PNZ and BHM to every station in the feed. Each is asked on 12, 16 and 17 January
 2027 at 05:00, 10:00, 17:30 and 23:00, with and without the multiple criteria filter.
 
-The original has to plan a group of stations as one place. 3.1.0 does not, so use a build of its
-repository that does.
+The original has to find the best journeys to any station of a group. 3.1.0 does not, so use a
+build of its repository that does.
 
 ```
 node dump.mjs ../../../connection-scan-algorithm/dist/esm/index.js gtfs.zip > original.txt
