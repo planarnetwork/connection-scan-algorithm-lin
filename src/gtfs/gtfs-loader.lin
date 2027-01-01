@@ -9,11 +9,12 @@ import { normalise } from "../../lin_modules/gtfs-lin/src/normalise"
 import { ConnectionList, Connections, connectionList, push, sortByArrival } from "./connections"
 import { StopIdx, StopTable, UNKNOWN_STOP, indexOf, intern, size, stopTable } from "./stop-table"
 import { TripCalendar, tripCalendar } from "./trip-calendar"
+import { TransferHours, hoursOf } from "../../lin_modules/gtfs-lin/src/transfer-hours"
 
 // The footpaths out of each station. Station `s` owns `[offsets[s], offsets[s + 1])` of the rest,
 // so footpath `t` leaves `origin[t]` for `destination[t]`. `offsets` has the number of stations + 1
 // entries, and `transfer` is the footpath as the feed gave it, which is what a journey returns.
-export type Transfers = { "offsets": Int32[], "origin": StopIdx[], "destination": StopIdx[], "duration": Time[], "transfer": Transfer[] }
+export type Transfers = { "offsets": Int32[], "origin": StopIdx[], "destination": StopIdx[], "duration": Time[], "hours": TransferHours[], "transfer": Transfer[] }
 
 // `connections` is every connection between two stations, sorted by arrival time. `interchange` is
 // the interchange time at each station, by index. `stations` maps a feed stop id to the station it
@@ -132,6 +133,7 @@ val indexTransfersByOrigin = (transfers: Transfer[], stops: StopTable): Transfer
     "origin": arrayAllocateFilled(count, 0),
     "destination": arrayAllocateFilled(count, 0),
     "duration": arrayAllocateFilled(count, 0),
+    "hours": transfers.slice(0, count).map(transfer => hoursOf(transfer, true)),
     "transfer": transfers.slice(0, count)
   }
 
@@ -143,6 +145,7 @@ val indexTransfersByOrigin = (transfers: Transfer[], stops: StopTable): Transfer
     index["origin"][t] = origin
     index["destination"][t] = stops.indexOf(transfer["destination"])
     index["duration"][t] = transfer["duration"]
+    index["hours"][t] = hoursOf(transfer, true)
     index["transfer"][t] = transfer
   )
 

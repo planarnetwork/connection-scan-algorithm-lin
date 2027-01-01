@@ -1,0 +1,277 @@
+// Small random feeds with footpath hours, CSA against a search which tries every way through them.
+
+import { length, push } from "std/array"
+import { every, for, map, range, while } from "std/iter"
+import { values } from "std/object"
+import { toInt32 } from "std/number"
+import { expect, toBe, test, suite, run } from "std/test"
+import { StopTime, Time, Transfer, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { getDateNumber, getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
+import { connectionScanAlgorithm, scan } from "../csa/connection-scan-algorithm"
+import { scanResultsFactory } from "../csa/scan-results-factory"
+import { NOT_REACHED } from "../csa/scan-results"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { indexOf } from "../gtfs/stop-table"
+import { Journey, TimetableLeg } from "../journey/journey"
+import { TUESDAY, byOrigin, emptyFeed, gtfsOf, queryOver, st, trip, walk } from "../../test/unit/util"
+import { plan } from "./depart-after-query"
+
+val STATIONS = [
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F"
+]
+
+// a fixed seed, so that a failure repeats
+var seed: Int64 = 20260908
+
+val HOUR: Time = 3600
+val DAY: Time = 24 * HOUR
+
+// nothing can be walked after 48:00, and no train runs nearly so late
+val LATE: Time = DAY * 2 + HOUR
+
+// Some footpaths run only on the Tuesday searched or only on the Wednesday after it
+val BOTH_DAYS = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+]
+val TUESDAYS = [
+  false,
+  false,
+  true,
+  false,
+  false,
+  false,
+  false
+]
+val WEDNESDAYS = [
+  false,
+  false,
+  false,
+  true,
+  false,
+  false,
+  false
+]
+
+val random = (below: Int32): Int32 =>
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return toInt32((seed / 65536) % below)
+
+val anyStation = (): String => STATIONS[random(length(STATIONS))]
+
+val randomTrip = (id: Int32): Trip =>
+  var time = (if random(2) == 0 then 4 * HOUR else 21 * HOUR) + random(6 * 60) * 60
+  val calls: StopTime[] = []
+
+  range(0, 2 + random(3)).for(_ =>
+    calls.push(st(anyStation(), time))
+    time = time + (5 + random(25)) * 60
+  )
+
+  return trip("${id}", calls)
+
+// Some open all day, the others for a few hours around the morning or midnight, and some of either on
+// one day only
+val randomWalk = (origin: String, destination: String): Transfer =>
+  var footpath = walk(origin, destination, (1 + random(15)) * 60)
+  if random(4) != 0 then
+    val opens = (if random(2) == 0 then 5 * HOUR else 0) + random(5 * 4) * 900
+    val closes = if random(3) == 0 then DAY - 60 else opens + random(4 * 4) * 900
+    footpath = {
+      ...footpath,
+      "startTime": opens,
+      "endTime": closes
+    }
+
+  return match random(6)
+    is 0 => { ...footpath, "days": TUESDAYS }
+    is 1 => { ...footpath, "days": WEDNESDAYS }
+    else => { ...footpath, "days": BOTH_DAYS }
+
+val randomFeed = (): GTFSFeed =>
+  val walks: Transfer[] = []
+  range(0, random(9)).for(_ =>
+    val origin = anyStation()
+    val destination = anyStation()
+    if origin != destination then walks.push(randomWalk(origin, destination))
+  )
+  val interchange: { String: Time } = {}
+  STATIONS.for(station => interchange[station] = random(4) * 120)
+
+  return {
+    ...emptyFeed,
+    "trips": range(0, 2 + random(10)).map(randomTrip),
+    "transfers": byOrigin(walks),
+    "interchange": interchange
+  }
+
+// When a passenger ready at the time on the Tuesday or after can set off, or null if they cannot
+val setOff = (time: Time, footpath: Transfer): Time | Null =>
+  val days = footpath["days"] ?? BOTH_DAYS
+  if !days[2] then return null
+
+  val allDay = footpath["startTime"] <= 60 && footpath["endTime"] >= DAY - 120
+  val opens = if allDay then 0 else footpath["startTime"]
+  val closes = if allDay || footpath["endTime"] >= DAY then DAY - 1 else footpath["endTime"]
+
+  // today's opening, then tomorrow's
+  val moments = range(0, 2).map(day =>
+    val from = day * DAY + opens
+    return if time > day * DAY + closes || day == 1 && !days[3] then
+      NOT_REACHED
+    else if time > from then
+      time
+    else
+      from
+  )
+  val soonest = if moments[0] < moments[1] then moments[0] else moments[1]
+
+  return if soonest == NOT_REACHED then null else soonest
+
+// A station and when the passenger can board there
+type State = { "station": String, "time": Time, "atOrigin": Boolean }
+
+// The soonest the destination can be reached, trying every connection and footpath from every time
+// every station can be reached at
+val bruteForce = (feed: GTFSFeed, origin: String, destination: String, departure: Time): Time =>
+  val walks: Transfer[] = []
+  feed["transfers"].values().for(from => from.for(footpath => walks.push(footpath)))
+  val queue: State[] = [{ "station": origin, "time": departure, "atOrigin": true }]
+  val seen: { String: Boolean } = {}
+  var best = NOT_REACHED
+  var next = 0
+
+  val add = (station: String, time: Time): Null =>
+    val key = "${station} ${time}"
+    // walking round in circles goes on for ever, long after the last train
+    if time > LATE || seen[key] != null then
+      return null
+
+    seen[key] = true
+    queue.push({ "station": station, "time": time, "atOrigin": false })
+    val arrival = time - (feed["interchange"][station] ?? 0)
+    if station == destination && arrival < best then best = arrival
+
+  while(() =>
+    if next >= length(queue) then return false
+
+    val at = queue[next]
+    next = next + 1
+
+    feed["trips"].for(ride =>
+      val calls = ride["stopTimes"]
+      range(0, length(calls)).for(i =>
+        if calls[i]["stop"] == at["station"] && calls[i]["departureTime"] >= at["time"] then
+          range(i + 1, length(calls)).for(j =>
+            val station = calls[j]["stop"]
+            if station != at["station"] then
+              add(
+                station,
+                calls[j]["arrivalTime"] + (feed["interchange"][station] ?? 0)
+              )
+          )
+      )
+    )
+
+    walks.for(footpath =>
+      if footpath["origin"] == at["station"] && footpath["destination"] != origin then
+        val change = if at["atOrigin"] then feed["interchange"][at["station"]] ?? 0 else 0
+        val time = setOff(at["time"] + change, footpath)
+
+        if time != null then
+          add(
+            footpath["destination"],
+            time + footpath["duration"] + (feed["interchange"][footpath["destination"]] ?? 0)
+          )
+    )
+
+    return true
+  )
+
+  return best
+
+val scanned = (gtfs: GtfsData, origin: String, destination: String, departure: Time): Time =>
+  val station = gtfs["stopTable"].indexOf(destination)
+  if station < 0 then return NOT_REACHED
+
+  val date = getDateNumber(TUESDAY)
+  val csa = connectionScanAlgorithm(gtfs, scanResultsFactory(gtfs))
+  val index = csa.scan({ "${origin}": departure }, [destination], date, getDayOfWeek(date))
+  val time = index["boardingTimes"][(station + 1) * index["levels"] - 1]
+
+  return if time == NOT_REACHED then time else time - gtfs["interchange"][station]
+
+// Whether the journey can be made: each footpath set off on when it is open, each train there to be
+// boarded, and the arrival no later than it says
+val canBeMade = (journey: Journey, departure: Time): Boolean =>
+  var time = journey["departureTime"]
+  var possible = time >= departure
+
+  journey["legs"].for(leg =>
+    match leg
+      is TimetableLeg =>
+        val stopTimes = leg["stopTimes"]
+        possible = possible && time <= stopTimes[0]["departureTime"]
+        time = stopTimes[length(stopTimes) - 1]["arrivalTime"]
+      else =>
+        val start = setOff(time, leg)
+        if start == null then
+          possible = false
+        else
+          time = start + leg["duration"]
+  )
+
+  // a journey of only walks open all day has no times
+  val timeless = journey["departureTime"] == 0 && journey["arrivalTime"] == 0
+
+  return timeless || possible && time <= journey["arrivalTime"]
+
+// The feeds where the scan and the search differ, or a journey returned cannot be made
+val failures = (cases: Int32): String[] =>
+  val failed: String[] = []
+  var reached = 0
+
+  range(0, cases).for(i =>
+    val feed = randomFeed()
+    val origin = anyStation()
+    val destination = anyStation()
+    val departure = (if random(2) == 0 then 3 * HOUR else 20 * HOUR) + random(6 * 60) * 60
+
+    if origin != destination then
+      val gtfs = gtfsOf(feed)
+      val expected = bruteForce(feed, origin, destination, departure)
+      val actual = scanned(gtfs, origin, destination, departure)
+      val journeys = queryOver(gtfs).plan([origin], [destination], TUESDAY, departure)
+
+      if actual != expected then
+        failed.push("${i}: ${origin}-${destination} at ${departure}, ${actual} not ${expected}")
+      if (expected == NOT_REACHED) != (length(journeys) == 0) then
+        failed.push("${i}: ${length(journeys)} journeys")
+      if !journeys.every(journey => canBeMade(journey, departure)) then
+        failed.push("${i}: ${origin}-${destination} at ${departure} cannot be made: ${journeys}")
+      if expected != NOT_REACHED then reached = reached + 1
+  )
+
+  if reached < cases / 4 then
+    failed.push("only ${reached} of ${cases} reach the destination")
+
+  return failed
+
+val none: String[] = []
+
+run(suite("footpath hours, random feeds", [
+  test("arrives when a search of every way through does, by journeys which can be made", () =>
+    [expect(failures(3000)).toBe(none)]
+  )
+]))
