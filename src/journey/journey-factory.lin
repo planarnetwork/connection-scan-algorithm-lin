@@ -5,7 +5,7 @@ import { filter, findMap, map, while } from "std/iter"
 import { StopID, StopTime, Time, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { isCall } from "../../lin_modules/gtfs-lin/src/normalise"
 import { ConnectionIndex } from "../csa/connection-scan-algorithm"
-import { GtfsData } from "../gtfs/gtfs-loader"
+import { GtfsData, Transfers } from "../gtfs/gtfs-loader"
 import { StopIdx, UNKNOWN_STOP, indexOf, nameOf } from "../gtfs/stop-table"
 import { Connection, NO_CONNECTION, isTransferConnection, transferOf } from "./connection"
 import { AnyLeg, Journey, TimetableLeg, Transfer } from "./journey"
@@ -30,7 +30,7 @@ export val getJourneys = (factory: JourneyFactory, index: ConnectionIndex, desti
 val getLegs = (factory: JourneyFactory, index: ConnectionIndex, destination: StopID): AnyLeg[] | Null =>
   val gtfs = factory["gtfs"]
   val connections = gtfs["connections"]
-  val transfers = gtfs["transfers"]
+  val transfers = index["transfers"]
   val interchange = gtfs["interchange"]
   val levels = index["levels"]
   val boardingTimes = index["boardingTimes"]
@@ -45,7 +45,7 @@ val getLegs = (factory: JourneyFactory, index: ConnectionIndex, destination: Sto
     val connection = index["connections"][label]
     if connection == NO_CONNECTION then return false
 
-    legs.push(toLeg(factory, connection, station))
+    legs.push(toLeg(factory, transfers, connection, station))
 
     if isTransferConnection(connection) then
       val t = transferOf(connection)
@@ -77,13 +77,13 @@ val getLabel = (index: ConnectionIndex, station: StopIdx, time: Time): Int32 =>
 
 // Convert the connection a trip was boarded from into a TimetableLeg to the station, or a footpath
 // into a Transfer
-val toLeg = (factory: JourneyFactory, connection: Connection, station: StopIdx): AnyLeg =>
+val toLeg = (factory: JourneyFactory, transfers: Transfers, connection: Connection, station: StopIdx): AnyLeg =>
   val gtfs = factory["gtfs"]
   val connections = gtfs["connections"]
   val stops = gtfs["stopTable"]
 
   if isTransferConnection(connection) then
-    return gtfs["transfers"]["transfer"][transferOf(connection)]
+    return transfers["transfer"][transferOf(connection)]
 
   val origin = stops.nameOf(connections["departureStation"][connection])
   val destination = stops.nameOf(station)

@@ -12,6 +12,7 @@ import { size } from "../gtfs/stop-table"
 import { NO_CONNECTION } from "../journey/connection"
 import { OriginDepartureTimes } from "./connection-scan-algorithm"
 import { NOT_CARRIED, NOT_REACHED, ScanArrays, ScanResults, scanResults } from "./scan-results"
+import { createDayTransfers } from "./day-transfers"
 
 export val DEFAULT_MAX_LEGS: Int32 = 8
 
@@ -22,6 +23,7 @@ val allocate = (gtfs: GtfsData, maxLegs: Int32): ScanResultsFactory =>
   val trips = length(gtfs["trips"])
   return {
     "gtfs": gtfs,
+    "day": createDayTransfers(gtfs["transfers"]),
     "maxLegs": maxLegs,
     "boardingTimes": arrayAllocateFilled(stations * (maxLegs + 1), 0),
     "connectionIndex": arrayAllocateFilled(stations * (maxLegs + 1), 0),

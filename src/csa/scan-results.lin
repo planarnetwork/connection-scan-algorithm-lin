@@ -6,6 +6,7 @@ import { entries } from "std/object"
 import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { Connections } from "../gtfs/connections"
 import { GtfsData, Transfers } from "../gtfs/gtfs-loader"
+import { DayTransfers } from "./day-transfers"
 import { StopIdx, UNKNOWN_STOP, indexOf } from "../gtfs/stop-table"
 import { Connection, isChangeRequired, NO_CONNECTION, transferConnection } from "../journey/connection"
 import { ConnectionIndex, OriginDepartureTimes } from "./connection-scan-algorithm"
@@ -47,7 +48,7 @@ val NOT_BOARDABLE: Int32 = 0
 export type ScanResults = { "connections": Connections, "transfers": Transfers, "interchange": Time[], "levels": Int32, "maxLegs": Int32, "origins": StopIdx[], "isOrigin": UInt8[], "isDestination": UInt8[], "soonestArrival": Time[], "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
 
 // What the scans of one factory share
-export type ScanArrays = { "gtfs": GtfsData, "maxLegs": Int32, "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
+export type ScanArrays = { "gtfs": GtfsData, "day": DayTransfers, "maxLegs": Int32, "boardingTimes": Time[], "connectionIndex": Connection[], "tripArrivals": Int32[], "tripBoardings": Connection[], "tripBoardingRanks": Int32[], "lastLabelLegs": Int32[] }
 
 // The labels' boarding times and connections are only needed while the scan runs and until its
 // journeys are read, so the factory gives every scan the same arrays, filled afresh. So are the trip
@@ -297,6 +298,7 @@ export val getOrigins = (results: ScanResults): StopIdx[] => results["origins"]
 export val getConnectionIndex = (results: ScanResults): ConnectionIndex =>
   {
     "levels": results["levels"],
+    "transfers": results["transfers"],
     "boardingTimes": results["boardingTimes"],
     "connections": results["connectionIndex"]
   }

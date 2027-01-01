@@ -12,7 +12,7 @@
 import { DateNumber as DateNumber0, DayOfWeek as DayOfWeek0, Duration as Duration0, Interchange as Interchange0, Stop as Stop0, StopID as StopID0, StopIndex as StopIndex0, StopTime as StopTime0, Time as Time0, Trip as Trip0, TripID as TripID0, ServiceID as ServiceID0, DateIndex as DateIndex0, Calendar as Calendar0, CalendarIndex as CalendarIndex0 } from "../lin_modules/gtfs-lin/src/gtfs"
 import { GTFSFeed as GTFSFeed0 } from "../lin_modules/gtfs-lin/src/gtfs-loader"
 import { getTime as getTime0 } from "../lin_modules/gtfs-lin/src/time-parser"
-import { Service as Service0, ServiceCalendar as ServiceCalendar0 } from "../lin_modules/gtfs-lin/src/service"
+import { Service as Service0, ServiceCalendar as ServiceCalendar0, isTransferOpen as isTransferOpen0 } from "../lin_modules/gtfs-lin/src/service"
 import { ConnectionScanAlgorithm as ConnectionScanAlgorithm0, ConnectionIndex as ConnectionIndex0, OriginDepartureTimes as OriginDepartureTimes0, connectionScanAlgorithm as connectionScanAlgorithm0, scan as scan0 } from "./csa/connection-scan-algorithm"
 import { ScanResults as ScanResults0, NOT_REACHED as NOT_REACHED0, NOT_CARRIED as NOT_CARRIED0 } from "./csa/scan-results"
 import { ScanResultsFactory as ScanResultsFactory0, create as create0 } from "./csa/scan-results-factory"
@@ -46,6 +46,7 @@ export type GTFSFeed = GTFSFeed0
 export type Service = Service0
 export type ServiceCalendar = ServiceCalendar0
 export val getTime = getTime0
+export val isTransferOpen = isTransferOpen0
 
 export type ConnectionScanAlgorithm = ConnectionScanAlgorithm0
 export type ConnectionIndex = ConnectionIndex0
