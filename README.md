@@ -111,7 +111,18 @@ interchange time at that station, and a row between two stations is a footpath. 
 interchange time is one a change takes no time at.
 
 A footpath may be limited to a first date, a last date and days of the week, and a query takes only
-those open on the date it searches, including for walks after midnight of that search.
+those open on the date it searches. After midnight of that search a footpath must be open on the next
+date too, and is otherwise shut from 24:00. One open on the next date but not on the date searched is
+not used. Past 48:00 every footpath is shut.
+
+A footpath with a `start_time` and `end_time` can be set off on from the one to the other, both
+included. A passenger there while it is closed waits for it to next open, that day or the next, and
+sets off then. The hours repeat daily, so 24:10 is read as 00:10. One open by 00:01 until 23:58 or
+later has no hours. A journey of only walks has no times of its own, unless one of them has hours,
+when it sets off at the time asked for and arrives after any waiting.
+
+The times listed for a journey leave out interchange time: they are those of walking straight on
+from one leg to the next.
 
 A footpath is charged the interchange time at both ends: at the station it starts from, and again at
 the station it reaches before a train can be boarded there.

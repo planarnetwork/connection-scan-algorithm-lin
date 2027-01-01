@@ -7,6 +7,7 @@ import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { Connections } from "../gtfs/connections"
 import { GtfsData, Transfers } from "../gtfs/gtfs-loader"
 import { DayTransfers } from "./day-transfers"
+import { NEVER, setOffTime } from "../../lin_modules/gtfs-lin/src/transfer-hours"
 import { StopIdx, UNKNOWN_STOP, indexOf } from "../gtfs/stop-table"
 import { Connection, isChangeRequired, NO_CONNECTION, transferConnection } from "../journey/connection"
 import { ConnectionIndex, OriginDepartureTimes } from "./connection-scan-algorithm"
@@ -256,6 +257,8 @@ export val isTransferBetter = (results: ScanResults, t: Int32, legs: Int32): Boo
     return false
 
   val boardingTime = getTransferBoardingTime(results, t, legs)
+  if boardingTime == NEVER then return false
+
   val label = getTransferLabel(results, t, legs)
   val current = results["boardingTimes"][label]
 
@@ -285,13 +288,18 @@ val getTransferLabel = (results: ScanResults, t: Int32, legs: Int32): Int32 =>
   getLabel(results, results["transfers"]["destination"][t], legs + 1)
 
 // A footpath is charged the interchange time at both ends. An origin's label has none in it, as a
-// train can be boarded there without it, so walking from an origin adds it.
+// train can be boarded there without it, so walking from an origin adds it. Gives NEVER where the
+// footpath cannot be set off on.
 val getTransferBoardingTime = (results: ScanResults, t: Int32, legs: Int32): Time =>
-  val origin = results["transfers"]["origin"][t]
+  val transfers = results["transfers"]
+  val origin = transfers["origin"][t]
   val atOrigin = if legs == 0 then results["interchange"][origin] else 0
-  val setOff = results["boardingTimes"][getLabel(results, origin, legs)] + atOrigin
+  val ready = results["boardingTimes"][getLabel(results, origin, legs)] + atOrigin
+  val setOff = setOffTime(ready, transfers["hours"][t])
 
-  return setOff + results["transfers"]["duration"][t] + results["interchange"][results["transfers"]["destination"][t]]
+  if setOff == NEVER then return NEVER
+
+  return setOff + transfers["duration"][t] + results["interchange"][transfers["destination"][t]]
 
 export val getOrigins = (results: ScanResults): StopIdx[] => results["origins"]
 

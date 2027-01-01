@@ -8,6 +8,7 @@ import { for, map, range, some } from "std/iter"
 import { DateNumber, DayOfWeek } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { isDated, isTransferOpen } from "../../lin_modules/gtfs-lin/src/service"
 import { Transfers } from "../gtfs/gtfs-loader"
+import { hoursOn } from "../../lin_modules/gtfs-lin/src/transfer-hours"
 
 // `dated` is whether any footpath is limited to some dates, without which there is nothing to leave
 // out
@@ -38,6 +39,7 @@ val openTransfers = (transfers: Transfers, date: DateNumber, dow: DayOfWeek): Tr
     "origin": kept.map(t => transfers["origin"][t]),
     "destination": kept.map(t => transfers["destination"][t]),
     "duration": kept.map(t => transfers["duration"][t]),
+    "hours": kept.map(t => hoursOn(feed[t], date)),
     "transfer": kept.map(t => feed[t])
   }
 

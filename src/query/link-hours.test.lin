@@ -1,0 +1,275 @@
+// A footpath is set off on within its hours, waiting for it to open.
+
+import { length } from "std/array"
+import { Date } from "std/datetime"
+import { map } from "std/iter"
+import { expect, toBe, test, suite, run } from "std/test"
+import { Time, Transfer } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { Journey } from "../journey/journey"
+import { TUESDAY, byOrigin, emptyFeed, gtfsOf, legsOf, queryOver, st, trip, walk } from "../../test/unit/util"
+import { plan } from "./depart-after-query"
+
+val hour = (h: Int32, m: Int32 = 0): Time => h * 3600 + m * 60
+
+// A ten minute footpath open from the one time to the other
+val open = (origin: String, destination: String, from: Time, until: Time): Transfer =>
+  {
+    ...walk(origin, destination, 600),
+    "startTime": from,
+    "endTime": until
+  }
+
+val morning = open("B", "C", hour(6), hour(7))
+
+// A train from A reaching B at the time
+val reachingB = (arrives: Time) =>
+  trip("1", [
+    st("A", arrives - 600),
+    st("B", arrives)
+  ])
+
+// Each journey's departure and arrival
+val times = (feed: GTFSFeed, origins: String[], destinations: String[], from: Time): Time[][] =>
+  queryOver(gtfsOf(feed))
+    .plan(origins, destinations, TUESDAY, from)
+    .map(journey => [journey["departureTime"], journey["arrivalTime"]])
+
+// The times of the journey to C by the train reaching B at the time, and the footpath onwards
+val reached = (arrives: Time, transfers: Transfer[] = [morning]): Time[][] =>
+  times(
+    {
+      ...emptyFeed,
+      "trips": [reachingB(arrives)],
+      "transfers": byOrigin(transfers)
+    },
+    ["A"],
+    ["C"],
+    0
+  )
+
+val none: Time[][] = []
+
+// Walking to B and then a train from it to C at each of the times
+val walkingFirst = (departs: Time[], from: Time, link: Transfer = open("A", "B", hour(6), hour(7))): Time[][] =>
+  val trips = departs.map((departure, i) =>
+    trip("${i}", [
+      st("B", departure),
+      st("C", departure + 600)
+    ])
+  )
+
+  return times(
+    {
+      ...emptyFeed,
+      "trips": trips,
+      "transfers": byOrigin([link])
+    },
+    ["A"],
+    ["C"],
+    from
+  )
+
+run(suite("footpath hours", [
+  test("waits for a footpath to open", () =>
+    [
+      expect(reached(hour(5))).toBe([[hour(4, 50), hour(6, 10)]]),
+      expect(reached(hour(29))).toBe([[hour(28, 50), hour(30, 10)]])
+    ]
+  ),
+
+  test("sets off on a footpath from its opening to its closing inclusive", () =>
+    [
+      expect(reached(hour(6))).toBe([[hour(5, 50), hour(6, 10)]]),
+      expect(reached(hour(6, 30))).toBe([[hour(6, 20), hour(6, 40)]]),
+      expect(reached(hour(7))).toBe([[hour(6, 50), hour(7, 10)]]),
+      expect(reached(hour(7, 1))).toBe([[hour(6, 51), hour(30, 10)]])
+    ]
+  ),
+
+  // 30:10 is ten past six the next morning
+  test("reads the hours on the clock after midnight", () =>
+    [
+      expect(reached(hour(30, 10))).toBe([[hour(30), hour(30, 20)]]),
+      expect(reached(hour(31, 10))).toBe(none)
+    ]
+  ),
+
+  test("has no hours for a footpath open all day but for a minute or two", () =>
+    [
+      expect(reached(hour(24), [open("B", "C", 60, hour(23, 58))])).toBe([[hour(23, 50), hour(24, 10)]]),
+      expect(reached(hour(24), [open("B", "C", 120, hour(23, 59))])).toBe([[hour(23, 50), hour(24, 12)]])
+    ]
+  ),
+
+  test("takes whichever of a pair's footpaths can be walked soonest", () =>
+    val evening = open("B", "C", hour(8), hour(9))
+    return [
+      expect(reached(hour(6, 30), [morning, evening])).toBe([[hour(6, 20), hour(6, 40)]]),
+      expect(reached(hour(7, 30), [morning, evening])).toBe([[hour(7, 20), hour(8, 10)]])
+    ]
+  ),
+
+  // the latest the footpath can be set off on and still make the train
+  test("leaves on a footpath before it closes for a train well after", () =>
+    [expect(walkingFirst([hour(9)], hour(5))).toBe([[hour(7), hour(9, 10)]])]
+  ),
+
+  test("does not board a train before the footpath has opened", () =>
+    [
+      expect(walkingFirst([hour(5)], hour(4))).toBe(none),
+      expect(walkingFirst([hour(6, 5)], hour(4))).toBe(none),
+      expect(walkingFirst([hour(5), hour(6, 30)], hour(4))).toBe([[hour(6, 20), hour(6, 40)]])
+    ]
+  ),
+
+  test("charges the change at the origin before the footpath closes", () =>
+    val feed: GTFSFeed = {
+      ...emptyFeed,
+      "interchange": { "A": 300 },
+      "transfers": byOrigin([open("A", "B", hour(6), hour(7))])
+    }
+    return [
+      expect(times(feed, ["A"], ["B"], hour(6, 55))).toBe([[hour(6, 55), hour(7, 5)]]),
+      expect(times(feed, ["A"], ["B"], hour(30, 58))).toBe(none)
+    ]
+  ),
+
+  test("includes the waiting in a journey of only walks", () =>
+    val feed: GTFSFeed = { ...emptyFeed, "transfers": byOrigin([open("A", "B", hour(6), hour(7))]) }
+    val unlimited: GTFSFeed = { ...emptyFeed, "transfers": byOrigin([walk("A", "B", 600)]) }
+    return [
+      expect(times(feed, ["A"], ["B"], hour(5))).toBe([[hour(5), hour(6, 10)]]),
+      expect(times(feed, ["A"], ["B"], hour(8))).toBe([[hour(8), hour(30, 10)]]),
+      expect(times(feed, ["A"], ["B"], hour(32))).toBe(none),
+      expect(times(unlimited, ["A"], ["B"], hour(5))).toBe([[0, 0]])
+    ]
+  ),
+
+  test("walks a chain of footpaths, the second with hours", () =>
+    val chain = [
+      walk("B", "C", 600),
+      open("C", "D", hour(6), hour(7))
+    ]
+    val onwards: GTFSFeed = {
+      ...emptyFeed,
+      "trips": [reachingB(hour(5))],
+      "transfers": byOrigin(chain)
+    }
+    val first: GTFSFeed = {
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("D", hour(9)),
+          st("E", hour(10))
+        ])
+      ],
+      "transfers": byOrigin(chain)
+    }
+    return [
+      expect(times(onwards, ["A"], ["D"], 0)).toBe([[hour(4, 50), hour(6, 10)]]),
+      expect(times(first, ["B"], ["E"], hour(5))).toBe([[hour(6, 50), hour(10)]])
+    ]
+  ),
+
+  // the footpath into D is shut when X's train gets there, and not yet open when A's does
+  test("waits and shuts for each of a group's origins and destinations", () =>
+    val feed: GTFSFeed = {
+      ...emptyFeed,
+      "trips": [
+        reachingB(hour(5)),
+        trip("2", [
+          st("X", hour(7)),
+          st("Y", hour(8))
+        ])
+      ],
+      "transfers": byOrigin([
+        morning,
+        open("Y", "D", hour(6), hour(7))
+      ])
+    }
+    return [
+      expect(times(feed, ["A", "X"], ["C", "D"], 0)).toBe([[hour(4, 50), hour(6, 10)]]),
+      expect(queryOver(gtfsOf(feed)).plan(["A", "X"], ["C", "D"], TUESDAY, 0).map(legsOf)).toBe([["1:A-B", "walk:B-C"]])
+    ]
+  ),
+
+  test("waits for tomorrow's opening, so that a sooner arrival is never worse", () =>
+    val feed: GTFSFeed = {
+      ...emptyFeed,
+      "trips": [
+        reachingB(hour(23, 30)),
+        trip("2", [
+          st("A", hour(24, 20)),
+          st("B", hour(24, 30))
+        ])
+      ],
+      "transfers": byOrigin([morning])
+    }
+    return [
+      expect(times(feed, ["A"], ["C"], hour(20))).toBe([[hour(23, 20), hour(30, 10)]])
+    ]
+  ),
+
+  // B is first reached on foot from X at 24:15, then by train at 23:58
+  test("can walk on from a train which replaces a later arrival on foot", () =>
+    val feed: GTFSFeed = {
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", hour(23, 20)),
+          st("X", hour(23, 50))
+        ]),
+        trip("2", [
+          st("A", hour(23, 22)),
+          st("B", hour(23, 58))
+        ])
+      ],
+      "transfers": byOrigin([walk("X", "B", 1500), morning])
+    }
+    return [
+      expect(times(feed, ["A"], ["C"], hour(20))).toBe([[hour(23, 22), hour(30, 10)]])
+    ]
+  ),
+
+  test("walks a footpath which closed before the search the next morning", () =>
+    [
+      expect(walkingFirst([hour(31)], hour(8))).toBe([[hour(30, 50), hour(31, 10)]])
+    ]
+  ),
+
+  // 12 September 2026 is a Saturday
+  test("shuts a footpath of one day at midnight", () =>
+    val saturday: Date = {
+      "year": 2026,
+      "month": 9,
+      "day": 12
+    }
+    val only = [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+    val onSaturday = (arrives: Time, link: Transfer): Int32 =>
+      val feed: GTFSFeed = {
+        ...emptyFeed,
+        "trips": [reachingB(arrives)],
+        "transfers": byOrigin([{ ...link, "days": only }])
+      }
+      return length(queryOver(gtfsOf(feed)).plan(["A"], ["C"], saturday, 0))
+
+    val allDay = walk("B", "C", 600)
+    return [
+      expect(onSaturday(hour(23, 59), allDay)).toBe(1),
+      expect(onSaturday(hour(24, 10), allDay)).toBe(0),
+      expect(onSaturday(hour(6, 30), morning)).toBe(1),
+      // it cannot be waited for on Sunday
+      expect(onSaturday(hour(8), morning)).toBe(0),
+      expect(onSaturday(hour(30, 30), morning)).toBe(0)
+    ]
+  )
+]))

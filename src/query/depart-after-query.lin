@@ -9,7 +9,7 @@ import { filter, for, map, reduce, take } from "std/iter"
 import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { getDateNumber, getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
 import { ConnectionScanAlgorithm, OriginDepartureTimes, scan } from "../csa/connection-scan-algorithm"
-import { AnyLeg, Journey, TimetableLeg, isTransfer } from "../journey/journey"
+import { Journey, TimetableLeg, isTransfer } from "../journey/journey"
 import { JourneyFactory, getJourneys } from "../journey/journey-factory"
 import { JourneyFilter } from "./journey-filter"
 
@@ -58,7 +58,7 @@ val getBest = (journeys: Journey[], departAfter: Time): Journey[] =>
     .map(journey =>
       {
         "journey": journey,
-        "arrival": getArrival(journey["legs"], departAfter)
+        "arrival": getArrival(journey, departAfter)
       }
     )
     .sort((a, b) =>
@@ -74,12 +74,14 @@ val getBest = (journeys: Journey[], departAfter: Time): Journey[] =>
     .take(1)
     .map(ranked => ranked["journey"])
 
-// When the last train arrives, plus the walks after it. A journey made only of walks has no times of
-// its own, so it sets off when the query does.
-val getArrival = (legs: AnyLeg[], departAfter: Time): Time =>
-  legs.reduce(departAfter, (time, leg) =>
+// When the journey arrives. A journey made only of walks open all day has no times of its own, so it
+// sets off when the query does.
+val getArrival = (journey: Journey, departAfter: Time): Time =>
+  if journey["arrivalTime"] != 0 then return journey["arrivalTime"]
+
+  return journey["legs"].reduce(departAfter, (time, leg) =>
     match leg
-      is TimetableLeg => leg["stopTimes"][length(leg["stopTimes"]) - 1]["arrivalTime"]
+      is TimetableLeg => time
       else => time + leg["duration"]
   )
 
