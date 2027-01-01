@@ -1,0 +1,145 @@
+// A query takes only the footpaths open on the date it searches.
+
+import { map } from "std/iter"
+import { join } from "std/string"
+import { Date } from "std/datetime"
+import { expect, toBe, test, suite, run } from "std/test"
+import { Transfer } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { TimetableLeg } from "../journey/journey"
+import { DepartAfterQuery, plan } from "./depart-after-query"
+import { byOrigin, emptyFeed, gtfsOf, queryOver, st, trip, walk } from "../../test/unit/util"
+
+// 2026: 8 September is a Tuesday, 11 a Friday, 12 a Saturday
+val TUESDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 8
+}
+val WEDNESDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 9
+}
+val THURSDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 10
+}
+val FRIDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 11
+}
+val SATURDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 12
+}
+
+val weekend = [
+  true,
+  false,
+  false,
+  false,
+  false,
+  false,
+  true
+]
+val fridays = [
+  false,
+  false,
+  false,
+  false,
+  false,
+  true,
+  false
+]
+
+val link = (duration: Int32): Transfer => walk("B", "C", duration)
+
+val queryFor = (transfers: Transfer[], first: Int32 = 1000): DepartAfterQuery =>
+  queryOver(gtfsOf({
+    ...emptyFeed,
+    "trips": [
+      trip("1", [
+        st("A", first),
+        st("B", first + 100)
+      ]),
+      trip("2", [
+        st("C", first + 1000),
+        st("D", first + 1100)
+      ])
+    ],
+    "transfers": byOrigin(transfers)
+  }))
+
+// Each journey as the stations it calls at, a walk naming its duration
+val routes = (query: DepartAfterQuery, date: Date): String[] =>
+  query
+    .plan(["A"], ["D"], date, 900)
+    .map(journey =>
+      journey["legs"]
+        .map(leg =>
+          match leg
+            is TimetableLeg => "${leg["origin"]}-${leg["destination"]}"
+            else => "${leg["origin"]}~${leg["destination"]} ${leg["duration"]}"
+        )
+        .join(", ")
+    )
+
+val none: String[] = []
+val through = ["A-B, B~C 60, C-D"]
+
+run(suite("dated transfers", [
+  test("takes a weekend footpath on a Saturday and not on a Tuesday", () =>
+    val query = queryFor([{ ...link(60), "days": weekend }])
+    return [
+      expect(routes(query, SATURDAY)).toBe(through),
+      expect(routes(query, TUESDAY)).toBe(none),
+      expect(routes(query, SATURDAY)).toBe(through)
+    ]
+  ),
+
+  test("takes a footpath from its first date", () =>
+    val query = queryFor([{ ...link(60), "startDate": 20260909 }])
+    return [
+      expect(routes(query, TUESDAY)).toBe(none),
+      expect(routes(query, WEDNESDAY)).toBe(through)
+    ]
+  ),
+
+  test("takes a footpath up to its last date", () =>
+    val query = queryFor([{ ...link(60), "endDate": 20260909 }])
+    return [
+      expect(routes(query, WEDNESDAY)).toBe(through),
+      expect(routes(query, THURSDAY)).toBe(none)
+    ]
+  ),
+
+  test("takes whichever of two rows is open", () =>
+    val query = queryFor([
+      { ...link(60), "endDate": 20260908 },
+      { ...link(90), "startDate": 20260909 }
+    ])
+    return [
+      expect(routes(query, TUESDAY)).toBe(through),
+      expect(routes(query, WEDNESDAY)).toBe(["A-B, B~C 90, C-D"])
+    ]
+  ),
+
+  test("takes an unlimited footpath every day", () =>
+    val query = queryFor([link(60)])
+    return [
+      expect(routes(query, TUESDAY)).toBe(through),
+      expect(routes(query, SATURDAY)).toBe(through)
+    ]
+  ),
+
+  // walking after midnight on a search of Friday is still a Friday footpath
+  test("uses the date searched for a walk after midnight", () =>
+    [
+      expect(routes(queryFor([{ ...link(60), "days": fridays }], 86400), FRIDAY)).toBe(through),
+      expect(routes(queryFor([{ ...link(60), "days": weekend }], 86400), FRIDAY)).toBe(none)
+    ]
+  )
+]))

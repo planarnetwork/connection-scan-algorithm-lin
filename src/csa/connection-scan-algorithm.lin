@@ -5,12 +5,13 @@ import { for, range, while } from "std/iter"
 import { values } from "std/object"
 import { DateNumber, DayOfWeek, StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { firstArrivingAt } from "../gtfs/connections"
-import { GtfsData } from "../gtfs/gtfs-loader"
+import { GtfsData, Transfers } from "../gtfs/gtfs-loader"
 import { StopIdx } from "../gtfs/stop-table"
 import { runningOn } from "../gtfs/trip-calendar"
 import { Connection } from "../journey/connection"
 import { NOT_REACHED, ScanResults, getConnectionIndex, getLegsAfterWalking, getOrigins, isBetter, isFinished, isReachable, isReachedByTransfer, isTransferBetter, setConnection, setTransfer } from "./scan-results"
 import { ScanResultsFactory, create } from "./scan-results-factory"
+import { transfersOn } from "./day-transfers"
 
 export type ConnectionScanAlgorithm = { "gtfs": GtfsData, "resultsFactory": ScanResultsFactory }
 
@@ -24,8 +25,9 @@ export type ConnectionScanAlgorithm = { "gtfs": GtfsData, "resultsFactory": Scan
 // nothing reaches it in so few legs.
 //
 // `connections` is the connection the last leg's trip was boarded from, or the footpath, or
-// NO_CONNECTION at an origin or where nothing reaches the station. Each is one leg.
-export type ConnectionIndex = { "levels": Int32, "boardingTimes": Time[], "connections": Connection[] }
+// NO_CONNECTION at an origin or where nothing reaches the station. Each is one leg. A footpath is an
+// index into `transfers`, those the scan walked.
+export type ConnectionIndex = { "levels": Int32, "boardingTimes": Time[], "connections": Connection[], "transfers": Transfers }
 
 // Index of departure stations and their departure time
 export type OriginDepartureTimes = { StopID: Time }
@@ -38,10 +40,13 @@ export val connectionScanAlgorithm = (gtfs: GtfsData, resultsFactory: ScanResult
 // The scan stops as soon as the soonest any of the destinations can be reached is known, so only the
 // earliest of the destinations' journeys can be relied on: another may not be the soonest to its
 // station, or be missing.
+//
+// The footpaths walked are those open on the date, after midnight too.
 export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, destinations: StopID[], date: DateNumber, dow: DayOfWeek): ConnectionIndex =>
   val connections = csa["gtfs"]["connections"]
   val results = csa["resultsFactory"].create(origins, destinations)
   val running = csa["gtfs"]["calendar"].runningOn(date, dow)
+  results["transfers"] = csa["resultsFactory"]["day"].transfersOn(date, dow)
   results.getOrigins().for(origin => scanTransfers(csa, results, origin, 0))
 
   var c = firstArrivingAt(connections, min([NOT_REACHED, ...values(origins)]))
@@ -75,7 +80,7 @@ export val scan = (csa: ConnectionScanAlgorithm, origins: OriginDepartureTimes, 
 // it is taken would walk on from a station reached through a neighbour, only to reach it sooner
 // directly and walk on from it all over again.
 val scanTransfers = (csa: ConnectionScanAlgorithm, results: ScanResults, origin: StopIdx, legs: Int32): Null =>
-  val transfers = csa["gtfs"]["transfers"]
+  val transfers = results["transfers"]
   val start = transfers["offsets"][origin]
   val end = transfers["offsets"][origin + 1]
 
